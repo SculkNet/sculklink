@@ -7,6 +7,8 @@ import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
 import net.sculknet.sculklink.mojang.FriendsManager;
 import net.sculknet.sculklink.signaling.SignalingClient;
+import net.sculknet.sculklink.transport.UpnpPortMapper;
+import net.sculknet.sculklink.transport.WebRtcPeerManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,6 +27,8 @@ public final class SculkLink {
     private static FriendsApiClient friendsApiClient;
     private static SignalingClient signalingClient;
     private static FriendsManager friendsManager;
+    private static UpnpPortMapper upnpPortMapper;
+    private static WebRtcPeerManager webRtcPeerManager;
 
     private static boolean initialized;
     private static boolean servicesStarted;
@@ -57,6 +61,9 @@ public final class SculkLink {
             SculkLink::currentProfileId
         );
         friendsManager = new FriendsManager(friendsApiClient, signalingClient);
+        upnpPortMapper = new UpnpPortMapper(httpClient);
+        webRtcPeerManager = new WebRtcPeerManager(httpClient);
+        webRtcPeerManager.preloadAsync();
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -80,6 +87,12 @@ public final class SculkLink {
             return;
         }
         LOGGER.info("Shutting down SculkLink");
+        try {
+            if (webRtcPeerManager != null) {
+                webRtcPeerManager.close();
+            }
+        } catch (Exception ignored) {
+        }
         try {
             if (friendsManager != null) {
                 friendsManager.close();
