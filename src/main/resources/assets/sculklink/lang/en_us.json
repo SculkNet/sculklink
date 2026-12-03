@@ -1,5 +1,10 @@
 {
   "options.friendsList": "Friends List",
+  "sculklink.ui.friends": "Friends",
+  "sculklink.ui.friends.title": "SculkLink Friends",
+  "sculklink.ui.friends.safety_prefix": "Manage online safety with your ",
+  "sculklink.ui.friends.safety_link": "Microsoft account.",
+  "sculklink.ui.friends.offline_account": "Sign in with Microsoft to use Friends.",
   "sculklink.ui.status.online": "Online",
   "sculklink.ui.status.playing_offline": "Online (World)",
   "sculklink.ui.status.playing_realms": "Online (Realm)",
