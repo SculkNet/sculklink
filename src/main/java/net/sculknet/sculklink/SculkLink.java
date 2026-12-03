@@ -6,7 +6,9 @@ import net.sculknet.sculklink.mojang.DiscoveryClient;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
 import net.sculknet.sculklink.mojang.FriendsManager;
+import net.sculknet.sculklink.network.P2pClientConnector;
 import net.sculknet.sculklink.signaling.SignalingClient;
+import net.sculknet.sculklink.transport.P2pHostSession;
 import net.sculknet.sculklink.transport.UpnpPortMapper;
 import net.sculknet.sculklink.transport.WebRtcPeerManager;
 import org.slf4j.Logger;
@@ -29,6 +31,8 @@ public final class SculkLink {
     private static FriendsManager friendsManager;
     private static UpnpPortMapper upnpPortMapper;
     private static WebRtcPeerManager webRtcPeerManager;
+    private static P2pHostSession hostSession;
+    private static P2pClientConnector clientConnector;
 
     private static boolean initialized;
     private static boolean servicesStarted;
@@ -64,6 +68,8 @@ public final class SculkLink {
         upnpPortMapper = new UpnpPortMapper(httpClient);
         webRtcPeerManager = new WebRtcPeerManager(httpClient);
         webRtcPeerManager.preloadAsync();
+        hostSession = new P2pHostSession(friendsManager, signalingClient, upnpPortMapper, webRtcPeerManager);
+        clientConnector = new P2pClientConnector(signalingClient, webRtcPeerManager);
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -88,6 +94,12 @@ public final class SculkLink {
         }
         LOGGER.info("Shutting down SculkLink");
         try {
+            if (hostSession != null) {
+                hostSession.stopHosting();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
             if (webRtcPeerManager != null) {
                 webRtcPeerManager.close();
             }
@@ -108,6 +120,9 @@ public final class SculkLink {
     }
 
     private static PresenceStatus computeLocalPresence(Minecraft mc) {
+        if (hostSession != null && hostSession.isHosting()) {
+            return PresenceStatus.PLAYING_HOSTED_SERVER;
+        }
         if (mc.getSingleplayerServer() != null) {
             return PresenceStatus.PLAYING_OFFLINE;
         }
@@ -137,5 +152,13 @@ public final class SculkLink {
 
     public static SignalingClient getSignalingClient() {
         return signalingClient;
+    }
+
+    public static P2pHostSession getHostSession() {
+        return hostSession;
+    }
+
+    public static P2pClientConnector getClientConnector() {
+        return clientConnector;
     }
 }

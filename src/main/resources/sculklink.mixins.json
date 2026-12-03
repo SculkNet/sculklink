@@ -5,7 +5,8 @@
   "compatibilityLevel": "${java}",
   "client": [
     "MinecraftClientMixin",
-    "OnlineOptionsScreenMixin"
+    "OnlineOptionsScreenMixin",
+    "PlayerListMixin"
   ],
   "injectors": {
     "defaultRequire": 1

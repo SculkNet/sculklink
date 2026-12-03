@@ -1,0 +1,170 @@
+package net.sculknet.sculklink.network;
+
+import dev.onvoid.webrtc.RTCDataChannel;
+import dev.onvoid.webrtc.RTCDataChannelBuffer;
+import dev.onvoid.webrtc.RTCDataChannelObserver;
+import dev.onvoid.webrtc.RTCDataChannelState;
+import net.sculknet.sculklink.SculkLink;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class LocalTcpBridge implements AutoCloseable {
+    private static final int CHUNK_SIZE = 16 * 1024;
+    private static final long MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+
+    private final RTCDataChannel channel;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private volatile ServerSocket serverSocket;
+    private volatile Socket tcpSocket;
+    private volatile OutputStream tcpOut;
+    private Thread pumpThread;
+
+    private LocalTcpBridge(RTCDataChannel channel) {
+        this.channel = channel;
+    }
+
+    public static LocalTcpBridge attachToLocalServer(RTCDataChannel channel, int lanPort) throws IOException {
+        LocalTcpBridge bridge = new LocalTcpBridge(channel);
+        Socket socket = new Socket(InetAddress.getLoopbackAddress(), lanPort);
+        socket.setTcpNoDelay(true);
+        bridge.startSocket(socket);
+        return bridge;
+    }
+
+    public static LocalTcpBridge listenForLocalClient(RTCDataChannel channel) throws IOException {
+        LocalTcpBridge bridge = new LocalTcpBridge(channel);
+        ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+        bridge.serverSocket = listener;
+        bridge.registerChannelObserver();
+        Thread acceptThread = new Thread(() -> {
+            try {
+                Socket accepted = listener.accept();
+                try {
+                    listener.close();
+                } catch (IOException ignored) {
+                }
+                accepted.setTcpNoDelay(true);
+                bridge.startSocket(accepted);
+            } catch (IOException e) {
+                if (!bridge.closed.get()) {
+                    SculkLink.LOGGER.debug("Local bridge accept ended: {}", e.getMessage());
+                }
+            }
+        }, "SculkLink-BridgeAccept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        return bridge;
+    }
+
+    public int getLocalPort() {
+        ServerSocket ss = serverSocket;
+        return ss != null ? ss.getLocalPort() : -1;
+    }
+
+    private void startSocket(Socket socket) throws IOException {
+        this.tcpSocket = socket;
+        this.tcpOut = socket.getOutputStream();
+        if (serverSocket == null) {
+            registerChannelObserver();
+        }
+        InputStream in = socket.getInputStream();
+        pumpThread = new Thread(() -> pumpTcpToWebRtc(in), "SculkLink-TcpPump");
+        pumpThread.setDaemon(true);
+        pumpThread.start();
+    }
+
+    private void registerChannelObserver() {
+        channel.registerObserver(new RTCDataChannelObserver() {
+            @Override
+            public void onBufferedAmountChange(long previousAmount) {
+            }
+
+            @Override
+            public void onStateChange() {
+                RTCDataChannelState state = channel.getState();
+                if (state == RTCDataChannelState.CLOSING || state == RTCDataChannelState.CLOSED) {
+                    close();
+                }
+            }
+
+            @Override
+            public void onMessage(RTCDataChannelBuffer buffer) {
+                if (closed.get()) {
+                    return;
+                }
+                OutputStream out = tcpOut;
+                if (out == null) {
+                    return;
+                }
+                try {
+                    ByteBuffer data = buffer.data;
+                    byte[] bytes = new byte[data.remaining()];
+                    data.get(bytes);
+                    out.write(bytes);
+                    out.flush();
+                } catch (IOException e) {
+                    close();
+                }
+            }
+        });
+    }
+
+    private void pumpTcpToWebRtc(InputStream in) {
+        byte[] buf = new byte[CHUNK_SIZE];
+        try {
+            int read;
+            while (!closed.get() && (read = in.read(buf)) != -1) {
+                if (read == 0) {
+                    continue;
+                }
+                while (!closed.get() && channel.getBufferedAmount() > MAX_BUFFERED_BYTES) {
+                    Thread.sleep(5);
+                }
+                if (closed.get() || channel.getState() != RTCDataChannelState.OPEN) {
+                    break;
+                }
+                ByteBuffer slice = ByteBuffer.allocateDirect(read);
+                slice.put(buf, 0, read);
+                slice.flip();
+                channel.send(new RTCDataChannelBuffer(slice, true));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            close();
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Socket s = tcpSocket;
+            if (s != null) {
+                s.close();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            ServerSocket ss = serverSocket;
+            if (ss != null) {
+                ss.close();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (channel.getState() != RTCDataChannelState.CLOSED) {
+                channel.close();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+}
