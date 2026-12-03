@@ -1,0 +1,34 @@
+mod:
+  id: "sculklink"
+  name: "SculkLink"
+  group: "net.sculknet"
+  version: "0.1.0"
+  description: "SculkLink mod for Minecraft."
+  authors: "SculkNet"
+  license: "RSL-1.0"
+  environment: "*"
+  homepage: "https://github.com/SculkNet/sculklink"
+  issues: "https://github.com/SculkNet/sculklink/issues"
+  sources: "https://github.com/SculkNet/sculklink"
+
+publish:
+  release_type: "alpha"
+  modrinth: ""
+  curseforge: ""
+
+loomx.loom_version: "1.19.7"
+
+"1.21.1":
+  deps.resource_pack_format: 34
+  mod.mc_releases: ["1.21.1"]
+  mod.fabric_mc_range: "1.21.1"
+  mod.neoforge_mc_range: "[1.21.1]"
+
+fabric:deps:
+  fabric_loader: "0.20.1"
+  "1.21.1":
+    fabric_api: "0.116.18+1.21.1"
+
+neoforge:deps:
+  "1.21.1":
+    neoforge_version: "21.1.268"

@@ -1,0 +1,6 @@
+{
+  "pack": {
+    ${packVersions}
+    "description": "${modName} resources"
+  }
+}

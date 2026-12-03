@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "${modId}",
+  "version": "${version}",
+  "name": "${modName}",
+  "description": "${modDescription}",
+  "authors": [
+    "${authors}"
+  ],
+  "contact": {
+    "homepage": "${homepage}",
+    "issues": "${issues}",
+    "sources": "${sources}"
+  },
+  "license": "${license}",
+  "environment": "${environment}",
+  "entrypoints": {
+    "main": [
+      "net.sculknet.sculklink.loaders.fabric.FabricEntrypoint"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${fl}",
+    "minecraft": "${mc}",
+    "fabric-api": ">=${fapi}"
+  }
+}
