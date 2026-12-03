@@ -7,6 +7,7 @@ modId="${modId}"
 version="${version}"
 displayName="${modName}"
 authors="${authors}"
+displayTest="IGNORE_SERVER_VERSION"
 description='''${modDescription}'''
 
 [[dependencies.${modId}]]
@@ -14,11 +15,14 @@ modId="neoforge"
 type="required"
 versionRange="[${neoforge},)"
 ordering="NONE"
-side="BOTH"
+side="CLIENT"
 
 [[dependencies.${modId}]]
 modId="minecraft"
 type="required"
 versionRange="${mc}"
 ordering="NONE"
-side="BOTH"
+side="CLIENT"
+
+[[mixins]]
+config="${modId}.mixins.json"

@@ -15,10 +15,13 @@
   "license": "${license}",
   "environment": "${environment}",
   "entrypoints": {
-    "main": [
+    "client": [
       "net.sculknet.sculklink.loaders.fabric.FabricEntrypoint"
     ]
   },
+  "mixins": [
+    "${modId}.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=${fl}",
     "minecraft": "${mc}",

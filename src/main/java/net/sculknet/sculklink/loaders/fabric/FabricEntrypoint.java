@@ -1,12 +1,12 @@
 package net.sculknet.sculklink.loaders.fabric;
 
 //? if fabric {
-import net.fabricmc.api.ModInitializer;
+import net.fabricmc.api.ClientModInitializer;
 import net.sculknet.sculklink.SculkLink;
 
-public final class FabricEntrypoint implements ModInitializer {
+public final class FabricEntrypoint implements ClientModInitializer {
     @Override
-    public void onInitialize() {
+    public void onInitializeClient() {
         SculkLink.initialize();
     }
 }

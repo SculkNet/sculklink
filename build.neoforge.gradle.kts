@@ -33,6 +33,13 @@ neoForge {
     mods.create(property("mod.id").toString()) { sourceSet(sourceSets.main.get()) }
 }
 
+dependencies {
+    val webrtcVersion = property("deps.webrtc_java").toString()
+    implementation("dev.onvoid.webrtc:webrtc-java:$webrtcVersion")
+    jarJar("dev.onvoid.webrtc:webrtc-java:$webrtcVersion")
+    "additionalRuntimeClasspath"("dev.onvoid.webrtc:webrtc-java:$webrtcVersion")
+}
+
 java {
     withSourcesJar()
     toolchain {

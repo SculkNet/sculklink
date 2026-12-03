@@ -48,6 +48,8 @@ dependencies {
     modImplementation("net.fabricmc.fabric-api:fabric-api") {
         version { strictly(property("deps.fabric_api").toString()) }
     }
+    implementation("dev.onvoid.webrtc:webrtc-java:${property("deps.webrtc_java")}")
+    include("dev.onvoid.webrtc:webrtc-java:${property("deps.webrtc_java")}")
 }
 
 loom {

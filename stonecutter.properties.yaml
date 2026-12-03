@@ -3,10 +3,10 @@ mod:
   name: "SculkLink"
   group: "net.sculknet"
   version: "0.1.0"
-  description: "SculkLink mod for Minecraft."
+  description: "Mojang native friendlist and hybrid P2P multiplayer for Minecraft."
   authors: "SculkNet"
   license: "RSL-1.0"
-  environment: "*"
+  environment: "client"
   homepage: "https://github.com/SculkNet/sculklink"
   issues: "https://github.com/SculkNet/sculklink/issues"
   sources: "https://github.com/SculkNet/sculklink"
@@ -17,6 +17,9 @@ publish:
   curseforge: ""
 
 loomx.loom_version: "1.19.7"
+
+deps:
+  webrtc_java: "1.0.2"
 
 "1.21.1":
   deps.resource_pack_format: 34
