@@ -1,0 +1,9 @@
+{
+  "options.friendsList": "Friends List",
+  "sculklink.ui.status.online": "Online",
+  "sculklink.ui.status.playing_offline": "Online (World)",
+  "sculklink.ui.status.playing_realms": "Online (Realm)",
+  "sculklink.ui.status.playing_server": "Online (Server)",
+  "sculklink.ui.status.playing_hosted_server": "Online (LAN)",
+  "sculklink.ui.status.offline": "Offline"
+}

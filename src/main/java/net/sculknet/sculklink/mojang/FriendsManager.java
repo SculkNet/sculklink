@@ -1,0 +1,318 @@
+package net.sculknet.sculklink.mojang;
+
+import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.mojang.FriendModels.ActionResult;
+import net.sculknet.sculklink.mojang.FriendModels.FriendData;
+import net.sculknet.sculklink.mojang.FriendModels.FriendDto;
+import net.sculknet.sculklink.mojang.FriendModels.FriendUpdate;
+import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
+import net.sculknet.sculklink.mojang.FriendModels.PresenceStatusDto;
+import net.sculknet.sculklink.signaling.P2pSignalMessage;
+import net.sculknet.sculklink.signaling.SignalingClient;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public final class FriendsManager implements AutoCloseable {
+    private final FriendsApiClient apiClient;
+    private final SignalingClient signalingClient;
+    private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "SculkLink-Friends");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private volatile FriendData friendData = FriendData.empty();
+    private final Map<UUID, PresenceStatusDto> presenceMap = new ConcurrentHashMap<>();
+    private final Set<UUID> signaledHostingProfiles = ConcurrentHashMap.newKeySet();
+    private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
+    private volatile PresenceStatus localStatus = PresenceStatus.ONLINE;
+    private volatile Boolean friendsEnabled;
+    private volatile boolean initialLoadComplete;
+    private volatile boolean started;
+
+    public FriendsManager(FriendsApiClient apiClient, SignalingClient signalingClient) {
+        this.apiClient = apiClient;
+        this.signalingClient = signalingClient;
+
+        this.signalingClient.addPresenceListener(dto -> {
+            presenceMap.put(dto.profileId(), dto);
+            if (dto.status() == PresenceStatus.OFFLINE) {
+                signaledHostingProfiles.remove(dto.profileId());
+            }
+            notifyChanged();
+        });
+        this.signalingClient.addFriendListener(this::onFriendPushUpdate);
+        this.signalingClient.addPeerSignalListener(this::onPeerHostSignal);
+    }
+
+    public void start() {
+        if (started) {
+            return;
+        }
+        started = true;
+        signalingClient.start();
+        poller.scheduleAtFixedRate(this::pollOnce, 2, 30, TimeUnit.SECONDS);
+    }
+
+    public void addChangeListener(Runnable listener) {
+        changeListeners.add(listener);
+    }
+
+    public void removeChangeListener(Runnable listener) {
+        changeListeners.remove(listener);
+    }
+
+    public boolean isInitialLoading() {
+        return !initialLoadComplete;
+    }
+
+    public boolean isFriendsEnabled() {
+        return Boolean.TRUE.equals(friendsEnabled);
+    }
+
+    public boolean needsOptIn() {
+        return Boolean.FALSE.equals(friendsEnabled);
+    }
+
+    public boolean isFriend(UUID profileId) {
+        if (profileId == null) {
+            return false;
+        }
+        for (FriendDto friend : friendData.friends()) {
+            if (friend.profileId().equals(profileId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public String getFriendName(UUID profileId) {
+        if (profileId == null) {
+            return null;
+        }
+        for (FriendDto friend : friendData.friends()) {
+            if (friend.profileId().equals(profileId)) {
+                return friend.name();
+            }
+        }
+        return null;
+    }
+
+    public UUID getProfileIdFromPmid(UUID pmid) {
+        if (pmid == null) {
+            return null;
+        }
+        for (PresenceStatusDto dto : presenceMap.values()) {
+            if (pmid.equals(dto.pmid())) {
+                return dto.profileId();
+            }
+        }
+        return null;
+    }
+
+    public boolean isFriendsPmid(UUID pmid) {
+        UUID profileId = getProfileIdFromPmid(pmid);
+        return profileId != null && isFriend(profileId);
+    }
+
+    public CompletableFuture<ActionResult> enableFriendsAsync() {
+        return setFriendsEnabledAsync(true);
+    }
+
+    public CompletableFuture<ActionResult> setFriendsEnabledAsync(boolean enabled) {
+        return CompletableFuture.supplyAsync(() -> {
+            ActionResult result = apiClient.updateFriendSettings(enabled, enabled);
+            if (result == ActionResult.SUCCESS) {
+                friendsEnabled = enabled;
+                if (enabled) {
+                    signalingClient.start();
+                    pollOnce();
+                } else {
+                    friendData = FriendData.empty();
+                    presenceMap.clear();
+                    notifyChanged();
+                }
+            }
+            return result;
+        }, poller);
+    }
+
+    public FriendData getFriendData() {
+        return friendData;
+    }
+
+    public PresenceStatus getPresence(UUID profileId) {
+        PresenceStatusDto dto = presenceMap.get(profileId);
+        if (dto == null || dto.status() == PresenceStatus.OFFLINE) {
+            return PresenceStatus.OFFLINE;
+        }
+        if (signaledHostingProfiles.contains(profileId)) {
+            return PresenceStatus.PLAYING_HOSTED_SERVER;
+        }
+        return dto.status();
+    }
+
+    public PresenceStatusDto getPresenceDto(UUID profileId) {
+        return presenceMap.get(profileId);
+    }
+
+    public void broadcastHostState(boolean online) {
+        P2pSignalMessage msg = online ? P2pSignalMessage.hostOnline() : P2pSignalMessage.hostOffline();
+        for (PresenceStatusDto dto : presenceMap.values()) {
+            if (dto.profileId() != null && dto.status() != PresenceStatus.OFFLINE && isFriend(dto.profileId())) {
+                signalingClient.sendClientMessage(dto.profileId(), msg);
+            }
+        }
+    }
+
+    public void queryOnlineFriendsForHosting() {
+        P2pSignalMessage query = P2pSignalMessage.hostQuery();
+        for (PresenceStatusDto dto : presenceMap.values()) {
+            if (dto.profileId() != null && dto.status() != PresenceStatus.OFFLINE && isFriend(dto.profileId())) {
+                signalingClient.sendClientMessage(dto.profileId(), query);
+            }
+        }
+    }
+
+    private void onPeerHostSignal(UUID fromProfileId, P2pSignalMessage signal) {
+        if (fromProfileId == null || signal == null) {
+            return;
+        }
+        if (signal.type() != P2pSignalMessage.Type.HOST_ONLINE && signal.type() != P2pSignalMessage.Type.HOST_OFFLINE) {
+            return;
+        }
+        if (!isFriend(fromProfileId)) {
+            return;
+        }
+        if (signal.type() == P2pSignalMessage.Type.HOST_ONLINE) {
+            if (signaledHostingProfiles.add(fromProfileId)) {
+                SculkLink.LOGGER.info("Friend {} signaled active P2P host", fromProfileId);
+                notifyChanged();
+            }
+        } else {
+            if (signaledHostingProfiles.remove(fromProfileId)) {
+                SculkLink.LOGGER.info("Friend {} signaled P2P host stopped", fromProfileId);
+                notifyChanged();
+            }
+        }
+    }
+
+    public void setLocalStatus(PresenceStatus status) {
+        if (status == null || status == localStatus) {
+            return;
+        }
+        localStatus = status;
+        poller.execute(() -> pushPresenceOnly(true));
+    }
+
+    public CompletableFuture<Void> refreshAsync() {
+        return CompletableFuture.runAsync(this::pollOnce, poller);
+    }
+
+    public CompletableFuture<ActionResult> sendFriendRequestAsync(String username) {
+        return CompletableFuture.supplyAsync(() -> {
+            ActionResult result = apiClient.sendFriendRequestByName(username);
+            if (result == ActionResult.SUCCESS) {
+                pollOnce();
+            }
+            return result;
+        }, poller);
+    }
+
+    public CompletableFuture<ActionResult> acceptFriendRequestAsync(UUID profileId) {
+        return CompletableFuture.supplyAsync(() -> {
+            ActionResult result = apiClient.acceptFriendRequest(profileId);
+            if (result == ActionResult.SUCCESS) {
+                pollOnce();
+            }
+            return result;
+        }, poller);
+    }
+
+    public CompletableFuture<ActionResult> removeOrDeclineFriendAsync(UUID profileId) {
+        return CompletableFuture.supplyAsync(() -> {
+            ActionResult result = apiClient.removeOrDeclineFriend(profileId);
+            if (result == ActionResult.SUCCESS) {
+                presenceMap.remove(profileId);
+                pollOnce();
+            }
+            return result;
+        }, poller);
+    }
+
+    private void pollOnce() {
+        try {
+            if (friendsEnabled == null) {
+                friendsEnabled = apiClient.fetchFriendsEnabled();
+            }
+            if (Boolean.FALSE.equals(friendsEnabled)) {
+                initialLoadComplete = true;
+                notifyChanged();
+                return;
+            }
+            FriendData updated = apiClient.fetchFriends();
+            friendData = updated;
+            initialLoadComplete = true;
+            pushPresenceOnly(false);
+            notifyChanged();
+        } catch (Exception e) {
+            initialLoadComplete = true;
+            SculkLink.LOGGER.warn("Error polling Mojang friends", e);
+        }
+    }
+
+    private void pushPresenceOnly(boolean force) {
+        try {
+            PresenceStatus effective = SculkLink.getConfig().sharePresence ? localStatus : PresenceStatus.OFFLINE;
+            List<PresenceStatusDto> list = apiClient.updatePresence(effective, force);
+            for (PresenceStatusDto dto : list) {
+                presenceMap.put(dto.profileId(), dto);
+                if (dto.status() == PresenceStatus.OFFLINE) {
+                    signaledHostingProfiles.remove(dto.profileId());
+                }
+            }
+            notifyChanged();
+        } catch (Exception e) {
+            SculkLink.LOGGER.warn("Error updating Mojang presence", e);
+        }
+    }
+
+    private void onFriendPushUpdate(FriendUpdate update) {
+        FriendDto dto = update.friendDto();
+        SculkLink.LOGGER.info("Received Mojang friend update: {} ({})", dto.name(), update.updateType());
+        switch (update.updateType()) {
+            case ADD -> net.sculknet.sculklink.ui.SculkFriendToast.showRequestReceived(dto.profileId(), dto.name());
+            case ACCEPT -> net.sculknet.sculklink.ui.SculkFriendToast.showFriendAdded(dto.profileId(), dto.name());
+            default -> {
+            }
+        }
+        refreshAsync();
+    }
+
+    private void notifyChanged() {
+        for (Runnable listener : changeListeners) {
+            try {
+                listener.run();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        try {
+            apiClient.updatePresence(PresenceStatus.OFFLINE);
+        } catch (Exception ignored) {
+        }
+        poller.shutdownNow();
+    }
+}

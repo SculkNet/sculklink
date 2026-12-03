@@ -3,7 +3,9 @@ package net.sculknet.sculklink;
 import net.minecraft.client.Minecraft;
 import net.sculknet.sculklink.config.SculkLinkConfig;
 import net.sculknet.sculklink.mojang.DiscoveryClient;
+import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
+import net.sculknet.sculklink.mojang.FriendsManager;
 import net.sculknet.sculklink.signaling.SignalingClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,8 +24,11 @@ public final class SculkLink {
     private static DiscoveryClient discoveryClient;
     private static FriendsApiClient friendsApiClient;
     private static SignalingClient signalingClient;
+    private static FriendsManager friendsManager;
 
     private static boolean initialized;
+    private static boolean servicesStarted;
+    private static int presenceTickCounter;
 
     private SculkLink() {
     }
@@ -51,11 +56,22 @@ public final class SculkLink {
             () -> config.signalRelayUrl,
             SculkLink::currentProfileId
         );
+        friendsManager = new FriendsManager(friendsApiClient, signalingClient);
     }
 
     public static void onClientTick(Minecraft mc) {
         if (!initialized) {
             initialize();
+        }
+        if (!servicesStarted && mc.getUser() != null) {
+            servicesStarted = true;
+            friendsManager.start();
+        }
+
+        // Periodically sync local presence with current game state.
+        if (++presenceTickCounter >= 40) {
+            presenceTickCounter = 0;
+            friendsManager.setLocalStatus(computeLocalPresence(mc));
         }
     }
 
@@ -65,11 +81,27 @@ public final class SculkLink {
         }
         LOGGER.info("Shutting down SculkLink");
         try {
+            if (friendsManager != null) {
+                friendsManager.close();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
             if (signalingClient != null) {
                 signalingClient.close();
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private static PresenceStatus computeLocalPresence(Minecraft mc) {
+        if (mc.getSingleplayerServer() != null) {
+            return PresenceStatus.PLAYING_OFFLINE;
+        }
+        if (mc.getCurrentServer() != null) {
+            return mc.getCurrentServer().isRealm() ? PresenceStatus.PLAYING_REALMS : PresenceStatus.PLAYING_SERVER;
+        }
+        return PresenceStatus.ONLINE;
     }
 
     private static String currentAccessToken() {
@@ -84,6 +116,10 @@ public final class SculkLink {
 
     public static SculkLinkConfig getConfig() {
         return config;
+    }
+
+    public static FriendsManager getFriendsManager() {
+        return friendsManager;
     }
 
     public static SignalingClient getSignalingClient() {

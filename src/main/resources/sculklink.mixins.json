@@ -4,7 +4,8 @@
   "package": "net.sculknet.sculklink.mixin",
   "compatibilityLevel": "${java}",
   "client": [
-    "MinecraftClientMixin"
+    "MinecraftClientMixin",
+    "OnlineOptionsScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1
