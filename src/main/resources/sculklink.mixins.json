@@ -4,6 +4,8 @@
   "package": "net.sculknet.sculklink.mixin",
   "compatibilityLevel": "${java}",
   "client": [
+    "TitleScreenMixin",
+    "PauseScreenMixin",
     "MinecraftClientMixin",
     "OnlineOptionsScreenMixin",
     "PlayerListMixin"

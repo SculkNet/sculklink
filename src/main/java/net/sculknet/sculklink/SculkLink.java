@@ -1,5 +1,6 @@
 package net.sculknet.sculklink;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.sculknet.sculklink.config.SculkLinkConfig;
 import net.sculknet.sculklink.mojang.DiscoveryClient;
@@ -11,6 +12,8 @@ import net.sculknet.sculklink.signaling.SignalingClient;
 import net.sculknet.sculklink.transport.P2pHostSession;
 import net.sculknet.sculklink.transport.UpnpPortMapper;
 import net.sculknet.sculklink.transport.WebRtcPeerManager;
+import net.sculknet.sculklink.ui.FriendsScreen;
+import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,6 +39,7 @@ public final class SculkLink {
 
     private static boolean initialized;
     private static boolean servicesStarted;
+    private static boolean friendsKeyWasDown;
     private static int presenceTickCounter;
 
     private SculkLink() {
@@ -79,6 +83,15 @@ public final class SculkLink {
         if (!servicesStarted && mc.getUser() != null) {
             servicesStarted = true;
             friendsManager.start();
+        }
+
+        // Handle O keybind to open FriendsScreen when in-game with no screen open.
+        if (mc.screen == null && mc.getWindow() != null) {
+            boolean down = InputConstants.isKeyDown(mc.getWindow().getWindow(), GLFW.GLFW_KEY_O);
+            if (down && !friendsKeyWasDown) {
+                FriendsScreen.openOrConfirm(mc, null);
+            }
+            friendsKeyWasDown = down;
         }
 
         // Stop hosting cleanly if player left the singleplayer world.
