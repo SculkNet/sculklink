@@ -81,6 +81,11 @@ public final class SculkLink {
             friendsManager.start();
         }
 
+        // Stop hosting cleanly if player left the singleplayer world.
+        if (hostSession.isHosting() && mc.getSingleplayerServer() == null) {
+            hostSession.stopHosting();
+        }
+
         // Periodically sync local presence with current game state.
         if (++presenceTickCounter >= 40) {
             presenceTickCounter = 0;
@@ -96,6 +101,12 @@ public final class SculkLink {
         try {
             if (hostSession != null) {
                 hostSession.stopHosting();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (clientConnector != null) {
+                clientConnector.disconnectActiveBridge();
             }
         } catch (Exception ignored) {
         }
