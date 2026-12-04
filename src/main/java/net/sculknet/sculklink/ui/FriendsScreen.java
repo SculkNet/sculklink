@@ -30,6 +30,7 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
 
     private boolean showRequestsTab;
     private boolean actionInFlight;
+    private int presenceRefreshTicks;
     private AddFriendWidget addFriendWidget;
     private Component statusBanner = Component.empty();
     private int statusColor = 0xAAAAAA;
@@ -353,6 +354,15 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
             parent.resize(minecraft, width, height);
         }
         super.resize(minecraft, width, height);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (++presenceRefreshTicks >= 100) {
+            presenceRefreshTicks = 0;
+            SculkLink.getFriendsManager().refreshPresenceAsync();
+        }
     }
 
     @Override

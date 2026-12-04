@@ -44,10 +44,7 @@ public final class FriendsManager implements AutoCloseable {
         this.signalingClient = signalingClient;
 
         this.signalingClient.addPresenceListener(dto -> {
-            presenceMap.put(dto.profileId(), dto);
-            if (dto.status() == PresenceStatus.OFFLINE) {
-                signaledHostingProfiles.remove(dto.profileId());
-            }
+            updatePresenceEntry(dto);
             notifyChanged();
         });
         this.signalingClient.addFriendListener(this::onFriendPushUpdate);
@@ -175,12 +172,20 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     public void queryOnlineFriendsForHosting() {
+        if (!signaledHostingProfiles.isEmpty()) {
+            signaledHostingProfiles.clear();
+            notifyChanged();
+        }
         P2pSignalMessage query = P2pSignalMessage.hostQuery();
         for (PresenceStatusDto dto : presenceMap.values()) {
-            if (dto.profileId() != null && dto.status() != PresenceStatus.OFFLINE && isFriend(dto.profileId())) {
+            if (dto.profileId() != null && canBeHosting(dto.status()) && isFriend(dto.profileId())) {
                 signalingClient.sendClientMessage(dto.profileId(), query);
             }
         }
+    }
+
+    private static boolean canBeHosting(PresenceStatus status) {
+        return status == PresenceStatus.PLAYING_OFFLINE || status == PresenceStatus.PLAYING_HOSTED_SERVER;
     }
 
     private void onPeerHostSignal(UUID fromProfileId, P2pSignalMessage signal) {
@@ -216,6 +221,10 @@ public final class FriendsManager implements AutoCloseable {
 
     public CompletableFuture<Void> refreshAsync() {
         return CompletableFuture.runAsync(this::pollOnce, poller);
+    }
+
+    public CompletableFuture<Void> refreshPresenceAsync() {
+        return CompletableFuture.runAsync(() -> pushPresenceOnly(false), poller);
     }
 
     public CompletableFuture<ActionResult> sendFriendRequestAsync(String username) {
@@ -275,14 +284,20 @@ public final class FriendsManager implements AutoCloseable {
             PresenceStatus effective = SculkLink.getConfig().sharePresence ? localStatus : PresenceStatus.OFFLINE;
             List<PresenceStatusDto> list = apiClient.updatePresence(effective, force);
             for (PresenceStatusDto dto : list) {
-                presenceMap.put(dto.profileId(), dto);
-                if (dto.status() == PresenceStatus.OFFLINE) {
-                    signaledHostingProfiles.remove(dto.profileId());
-                }
+                updatePresenceEntry(dto);
             }
             notifyChanged();
         } catch (Exception e) {
             SculkLink.LOGGER.warn("Error updating Mojang presence", e);
+        }
+    }
+
+    private void updatePresenceEntry(PresenceStatusDto dto) {
+        PresenceStatusDto previous = presenceMap.put(dto.profileId(), dto);
+        if (dto.status() == PresenceStatus.OFFLINE) {
+            signaledHostingProfiles.remove(dto.profileId());
+        } else if (previous != null && canBeHosting(previous.status()) && !canBeHosting(dto.status())) {
+            signaledHostingProfiles.remove(dto.profileId());
         }
     }
 
