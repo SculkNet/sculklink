@@ -28,15 +28,18 @@ import java.util.Arrays;
 public final class HostWorldScreen extends Screen {
     private static final int PORT_LOWER_BOUND = 1024;
     private static final int PORT_HIGHER_BOUND = 65535;
-    private static final Component TITLE = Component.literal("Multiplayer Options");
-    private static final Component NETWORK_HEADER = Component.literal("Network").withStyle(ChatFormatting.UNDERLINE, ChatFormatting.BOLD);
-    private static final Component OTHER_PLAYERS_HEADER = Component.literal("Other Players").withStyle(ChatFormatting.UNDERLINE, ChatFormatting.BOLD);
+    private static final Component TITLE = Component.translatable("menu.multiplayerOptions.title");
+    private static final Component NETWORK_HEADER = Component.translatable("menu.multiplayerOptions.network.header")
+        .withStyle(ChatFormatting.UNDERLINE, ChatFormatting.BOLD);
+    private static final Component OTHER_PLAYERS_HEADER = Component.translatable("menu.multiplayerOptions.otherPlayers.header")
+        .withStyle(ChatFormatting.UNDERLINE, ChatFormatting.BOLD);
+    private static final Component NETWORK_LABEL = Component.translatable("menu.multiplayerOptions.network");
     private static final Component ALLOW_COMMANDS_LABEL = Component.translatable("selectWorld.allowCommands");
     private static final Component GAME_MODE_LABEL = Component.translatable("selectWorld.gameMode");
     private static final Component PORT_INFO_TEXT = Component.translatable("lanServer.port");
     private static final Component PORT_UNAVAILABLE = Component.translatable("lanServer.port.unavailable", PORT_LOWER_BOUND, PORT_HIGHER_BOUND);
     private static final Component INVALID_PORT = Component.translatable("lanServer.port.invalid", PORT_LOWER_BOUND, PORT_HIGHER_BOUND);
-    private static final Component APPLY_CHANGES = Component.literal("Apply Changes");
+    private static final Component APPLY_CHANGES = Component.translatable("menu.multiplayerOptions.applyChanges");
     private static final ResourceLocation INWORLD_LIST_BG = ResourceLocation.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
 
     private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this);
@@ -84,11 +87,11 @@ public final class HostWorldScreen extends Screen {
             : MultiplayerScope.values();
 
         content.addChild(
-            CycleButton.builder(MultiplayerScope::displayName)
+            CycleButton.<MultiplayerScope>builder(scope -> Component.translatable(scope.nameKey()))
                 .withValues(scopes)
                 .withInitialValue(this.initialScope)
-                .withTooltip(MultiplayerScope::tooltip)
-                .create(0, 0, 150, 20, Component.literal("Multiplayer"), (btn, value) -> {
+                .withTooltip(scope -> Tooltip.create(Component.translatable(scope.tooltipKey())))
+                .create(0, 0, 150, 20, NETWORK_LABEL, (btn, value) -> {
                     this.wantedScope = value;
                     updateApplyChangesState();
                 })
@@ -172,20 +175,24 @@ public final class HostWorldScreen extends Screen {
             switch (this.wantedScope) {
                 case OFF -> {
                     session.stopHosting();
-                    sendChatMessage(Component.literal("This world is no longer open to multiplayer"));
+                    sendChatMessage(Component.translatable("menu.multiplayerOptions.publish.stopped"));
                 }
                 case LAN -> {
                     boolean ok = session.startLanOnly(this.gameMode, this.commands, this.port);
                     sendChatMessage(ok
-                        ? Component.literal("This world is now open to LAN. The port number is ")
-                            .append(ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort())))
+                        ? Component.translatable(
+                            "menu.multiplayerOptions.publish.started.lan",
+                            ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort()))
+                        )
                         : Component.translatable("commands.publish.failed"));
                 }
                 case ONLINE -> {
                     boolean ok = session.startHosting(this.gameMode, this.commands, this.port, SculkLink.getConfig().enableUpnp);
                     sendChatMessage(ok
-                        ? Component.literal("This world is now open to multiplayer. The port number is ")
-                            .append(ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort())))
+                        ? Component.translatable(
+                            "menu.multiplayerOptions.publish.started.online",
+                            ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort()))
+                        )
                         : Component.translatable("commands.publish.failed"));
                 }
             }

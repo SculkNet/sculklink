@@ -55,9 +55,7 @@ public abstract class TitleScreenMixin extends Screen {
             lowestMainButtonY = this.height / 4 + 48 + ROW_SPACING * 2;
         }
 
-        // Exact 26.3 TitleScreen layout:
-        // topPos += 24 -> 3 centered 20x20 icons with 4px gap (total width 68px)
-        // topPos += 24 -> Options... and Quit Game
+        // Place Friends, Language, and Accessibility as a centered 3-icon row above Options and Quit.
         int iconRowY = lowestMainButtonY + ROW_SPACING;
         int totalIconsWidth = 3 * ICON_SIZE + 2 * ICON_GAP;
         int startX = centerX - totalIconsWidth / 2;

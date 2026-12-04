@@ -28,7 +28,7 @@ public abstract class PauseScreenMixin extends Screen {
     private static final ResourceLocation BUG_SPRITE = ResourceLocation.withDefaultNamespace("pause_menu/bug");
     private static final ResourceLocation FEEDBACK_SPRITE = ResourceLocation.withDefaultNamespace("pause_menu/social_interactions");
     private static final ResourceLocation PLAYER_REPORTING_SPRITE = ResourceLocation.withDefaultNamespace("pause_menu/player_reporting");
-    private static final Tooltip NO_PLAYERS_TO_REPORT_TOOLTIP = Tooltip.create(Component.literal("There are no players to report"));
+    private static final Tooltip NO_PLAYERS_TO_REPORT_TOOLTIP = Tooltip.create(Component.translatable("menu.playerReporting.no_players"));
 
     protected PauseScreenMixin(Component title) {
         super(title);
@@ -62,8 +62,7 @@ public abstract class PauseScreenMixin extends Screen {
             }
         }
 
-        // Replace Give Feedback / Report Bugs row with the 26.2-snapshot-7 / 26.3 centered 4-icon row:
-        // [bug] [feedback] [friends] [player_reporting] (20x20 each, 4 px spacing -> 92 px total width).
+        // Centered 4-icon row: bug, feedback, friends, player reporting (20x20 each, 4 px gap -> 92 px total).
         int rowY;
         if (feedbackButton != null) {
             rowY = feedbackButton.getY();
@@ -135,14 +134,13 @@ public abstract class PauseScreenMixin extends Screen {
         this.addRenderableWidget(reportingIconButton);
 
         if (this.minecraft.hasSingleplayerServer()) {
-            // Replace vanilla "Open to LAN" button with 26.2-snapshot-7 "Multiplayer..." button
             if (lanButton != null) {
                 int x = lanButton.getX();
                 int y = lanButton.getY();
                 int w = lanButton.getWidth();
                 int h = lanButton.getHeight();
                 this.removeWidget(lanButton);
-                this.addRenderableWidget(Button.builder(Component.literal("Multiplayer..."), button ->
+                this.addRenderableWidget(Button.builder(Component.translatable("menu.multiplayerOptions.button"), button ->
                     this.minecraft.setScreen(new HostWorldScreen(this))
                 ).bounds(x, y, w, h).build());
             }

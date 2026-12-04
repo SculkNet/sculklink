@@ -35,24 +35,24 @@ public final class P2pHostSession {
     private final Map<String, UUID> acceptedSessions = new ConcurrentHashMap<>();
 
     public enum MultiplayerScope {
-        OFF("OFF", "Nobody can join."),
-        LAN("LAN", "Players on the same network can join."),
-        ONLINE("Online", "Friends online can join.");
+        OFF("menu.multiplayerOptions.network.off", "menu.multiplayerOptions.network.off.tooltip"),
+        LAN("menu.multiplayerOptions.network.lan", "menu.multiplayerOptions.network.lan.tooltip"),
+        ONLINE("menu.multiplayerOptions.network.online", "menu.multiplayerOptions.network.online.tooltip");
 
-        private final String displayName;
-        private final String tooltip;
+        private final String nameKey;
+        private final String tooltipKey;
 
-        MultiplayerScope(String displayName, String tooltip) {
-            this.displayName = displayName;
-            this.tooltip = tooltip;
+        MultiplayerScope(String nameKey, String tooltipKey) {
+            this.nameKey = nameKey;
+            this.tooltipKey = tooltipKey;
         }
 
-        public net.minecraft.network.chat.Component displayName() {
-            return net.minecraft.network.chat.Component.literal(displayName);
+        public String nameKey() {
+            return nameKey;
         }
 
-        public net.minecraft.client.gui.components.Tooltip tooltip() {
-            return net.minecraft.client.gui.components.Tooltip.create(net.minecraft.network.chat.Component.literal(tooltip));
+        public String tooltipKey() {
+            return tooltipKey;
         }
     }
 
