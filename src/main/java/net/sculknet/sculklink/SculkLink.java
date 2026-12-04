@@ -1,6 +1,7 @@
 package net.sculknet.sculklink;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.sculknet.sculklink.config.SculkLinkConfig;
 import net.sculknet.sculklink.mojang.DiscoveryClient;
@@ -25,6 +26,12 @@ import java.util.UUID;
 public final class SculkLink {
     public static final String MOD_ID = "sculklink";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+    public static final KeyMapping OPEN_FRIENDS_KEY = new KeyMapping(
+        "key.sculklink.friends",
+        InputConstants.Type.KEYSYM,
+        GLFW.GLFW_KEY_O,
+        "key.categories.sculklink"
+    );
 
     private static SculkLinkConfig config;
     private static HttpClient httpClient;
@@ -39,21 +46,20 @@ public final class SculkLink {
 
     private static boolean initialized;
     private static boolean servicesStarted;
-    private static boolean friendsKeyWasDown;
     private static int presenceTickCounter;
 
     private SculkLink() {
     }
 
-    public static synchronized void initialize() {
+    public static synchronized void initialize(Path configDir) {
         if (initialized) {
             return;
         }
         initialized = true;
         LOGGER.info("Initializing SculkLink");
 
-        Path configDir = Path.of("config");
-        config = SculkLinkConfig.load(configDir);
+        Path resolvedConfigDir = configDir != null ? configDir : Path.of("config");
+        config = SculkLinkConfig.load(resolvedConfigDir);
 
         httpClient = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -70,7 +76,7 @@ public final class SculkLink {
         );
         friendsManager = new FriendsManager(friendsApiClient, signalingClient);
         upnpPortMapper = new UpnpPortMapper(httpClient);
-        webRtcPeerManager = new WebRtcPeerManager(httpClient);
+        webRtcPeerManager = new WebRtcPeerManager(httpClient, resolvedConfigDir);
         webRtcPeerManager.preloadAsync();
         hostSession = new P2pHostSession(friendsManager, signalingClient, upnpPortMapper, webRtcPeerManager);
         clientConnector = new P2pClientConnector(signalingClient, webRtcPeerManager);
@@ -78,30 +84,23 @@ public final class SculkLink {
 
     public static void onClientTick(Minecraft mc) {
         if (!initialized) {
-            initialize();
+            initialize(null);
         }
         if (!servicesStarted && mc.getUser() != null) {
             servicesStarted = true;
             friendsManager.start();
         }
 
-        // Handle O keybind to open FriendsScreen when in-game with no screen open.
-        if (mc.screen == null && mc.getWindow() != null) {
-            boolean down = InputConstants.isKeyDown(mc.getWindow().getWindow(), GLFW.GLFW_KEY_O);
-            if (down && !friendsKeyWasDown) {
+        while (OPEN_FRIENDS_KEY.consumeClick()) {
+            if (mc.screen == null) {
                 FriendsScreen.openOrConfirm(mc, null);
             }
-            friendsKeyWasDown = down;
-        } else {
-            friendsKeyWasDown = false;
         }
 
-        // Stop hosting cleanly if player left the singleplayer world.
         if (hostSession.isHosting() && mc.getSingleplayerServer() == null) {
             hostSession.stopHosting();
         }
 
-        // Periodically sync local presence with current game state.
         if (++presenceTickCounter >= 40) {
             presenceTickCounter = 0;
             friendsManager.setLocalStatus(computeLocalPresence(mc));
@@ -113,35 +112,37 @@ public final class SculkLink {
             return;
         }
         LOGGER.info("Shutting down SculkLink");
-        try {
+        runQuietly("host session", () -> {
             if (hostSession != null) {
                 hostSession.stopHosting();
             }
-        } catch (Exception ignored) {
-        }
-        try {
+        });
+        runQuietly("client bridge", () -> {
             if (clientConnector != null) {
                 clientConnector.disconnectActiveBridge();
             }
-        } catch (Exception ignored) {
+        });
+        closeQuietly("WebRTC manager", webRtcPeerManager);
+        closeQuietly("friends manager", friendsManager);
+        closeQuietly("signaling client", signalingClient);
+    }
+
+    private static void closeQuietly(String label, AutoCloseable resource) {
+        if (resource == null) {
+            return;
         }
         try {
-            if (webRtcPeerManager != null) {
-                webRtcPeerManager.close();
-            }
-        } catch (Exception ignored) {
+            resource.close();
+        } catch (Exception e) {
+            LOGGER.debug("Error closing {}: {}", label, e.getMessage());
         }
+    }
+
+    private static void runQuietly(String label, Runnable action) {
         try {
-            if (friendsManager != null) {
-                friendsManager.close();
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            if (signalingClient != null) {
-                signalingClient.close();
-            }
-        } catch (Exception ignored) {
+            action.run();
+        } catch (Exception e) {
+            LOGGER.debug("Error stopping {}: {}", label, e.getMessage());
         }
     }
 

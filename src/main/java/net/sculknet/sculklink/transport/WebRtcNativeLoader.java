@@ -41,7 +41,7 @@ public final class WebRtcNativeLoader {
         return lastError;
     }
 
-    public static synchronized boolean ensureLoaded(HttpClient httpClient) {
+    public static synchronized boolean ensureLoaded(HttpClient httpClient, Path configDir) {
         if (ready) {
             return true;
         }
@@ -53,7 +53,8 @@ public final class WebRtcNativeLoader {
             return false;
         }
 
-        Path nativeDir = Path.of("config", "sculklink", "natives", WEBRTC_VERSION, classifier).toAbsolutePath();
+        Path baseConfigDir = configDir != null ? configDir : Path.of("config");
+        Path nativeDir = baseConfigDir.resolve("sculklink").resolve("natives").resolve(WEBRTC_VERSION).resolve(classifier).toAbsolutePath();
         String expectedFile = expectedLibraryName(classifier);
         Path targetLib = nativeDir.resolve(expectedFile);
 

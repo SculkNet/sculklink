@@ -24,6 +24,7 @@ import net.sculknet.sculklink.signaling.P2pSignalMessage;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
 import java.net.http.HttpClient;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -35,12 +36,14 @@ public final class WebRtcPeerManager implements AutoCloseable {
     private static final String DATA_CHANNEL_LABEL = "sculklink-mc";
 
     private final HttpClient httpClient;
+    private final Path configDir;
     private volatile PeerConnectionFactory factory;
     private volatile boolean unavailable;
     private final Map<String, PeerEntry> peers = new ConcurrentHashMap<>();
 
-    public WebRtcPeerManager(HttpClient httpClient) {
+    public WebRtcPeerManager(HttpClient httpClient, Path configDir) {
         this.httpClient = httpClient;
+        this.configDir = configDir;
     }
 
     public void preloadAsync() {
@@ -55,7 +58,7 @@ public final class WebRtcPeerManager implements AutoCloseable {
             return true;
         }
         try {
-            if (!WebRtcNativeLoader.ensureLoaded(httpClient)) {
+            if (!WebRtcNativeLoader.ensureLoaded(httpClient, configDir)) {
                 return false;
             }
             factory = new PeerConnectionFactory();
@@ -216,11 +219,13 @@ public final class WebRtcPeerManager implements AutoCloseable {
                 if (entry.channel() != null) {
                     entry.channel().close();
                 }
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error closing WebRTC data channel for {}: {}", sessionId, e.getMessage());
             }
             try {
                 entry.connection().close();
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error closing WebRTC peer connection for {}: {}", sessionId, e.getMessage());
             }
         }
     }
@@ -297,7 +302,8 @@ public final class WebRtcPeerManager implements AutoCloseable {
         if (f != null) {
             try {
                 f.dispose();
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error disposing WebRTC PeerConnectionFactory: {}", e.getMessage());
             }
         }
     }
