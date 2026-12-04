@@ -13,7 +13,7 @@
 
 ## Join Times Out During WebRTC Handshake
 
-- Most home routers connect directly via STUN. If both players are behind strict symmetric NATs or corporate/mobile firewalls, direct STUN hole-punching may fail.
+- Strict NATs or firewalls can block direct connections. A configured TURN relay can help, but some networks also block TURN.
 - Try having the other player host instead, or enable `enableUpnp: true` in `config/sculklink.json` on a router that supports UPnP.
 - Check that your system firewall (such as Windows Defender Firewall or `ufw`) allows Java / Minecraft outbound UDP traffic.
 

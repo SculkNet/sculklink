@@ -15,6 +15,7 @@ import net.sculknet.sculklink.mojang.FriendModels.FriendUpdateType;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatusDto;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
+import net.minecraft.client.Minecraft;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -47,7 +48,6 @@ public final class SignalingClient implements AutoCloseable {
     private static final String METHOD_PONG = "System_Pong_v1_0";
     private static final String METHOD_PRESENCE_UPDATED = "Java_PresenceUpdated_v1_0";
     private static final String METHOD_FRIENDS_UPDATED = "Java_FriendsUpdated_v1_0";
-    private static final String METHOD_TURN_AUTH = "Signaling_TurnAuth_v1_0";
     private static final String METHOD_SEND_CLIENT_MSG = "Signaling_SendClientMessage_v1_0";
     private static final String METHOD_RECEIVE_MESSAGE = "Signaling_ReceiveMessage_v1_0";
 
@@ -59,6 +59,7 @@ public final class SignalingClient implements AutoCloseable {
     private final Supplier<String> tokenSupplier;
     private final Supplier<UUID> localProfileIdSupplier;
     private final ServerlessSignalRelay serverlessRelay;
+    private final Supplier<String> relayUrlSupplier;
     private final String sessionId = UUID.randomUUID().toString();
     private final String requestId = UUID.randomUUID().toString();
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -76,7 +77,6 @@ public final class SignalingClient implements AutoCloseable {
 
     private volatile boolean closed;
     private volatile boolean authRejected;
-    private volatile boolean turnAuthUnsupported;
     private volatile WebSocket webSocket;
     private volatile Duration pingInterval = Duration.ofSeconds(50);
     private volatile CachedTurn cachedTurn;
@@ -93,6 +93,7 @@ public final class SignalingClient implements AutoCloseable {
         this.discovery = discovery;
         this.tokenSupplier = tokenSupplier;
         this.localProfileIdSupplier = localProfileIdSupplier;
+        this.relayUrlSupplier = relayUrlSupplier;
         this.serverlessRelay = new ServerlessSignalRelay(
             httpClient,
             relayUrlSupplier,
@@ -162,47 +163,68 @@ public final class SignalingClient implements AutoCloseable {
     }
 
     public CompletableFuture<RTCIceServer> requestTurnAuth() {
-        if (turnAuthUnsupported) {
-            return CompletableFuture.completedFuture(null);
-        }
         CachedTurn cached = cachedTurn;
         if (cached != null && Instant.now().isBefore(cached.expiresAt().minusSeconds(60))) {
             return CompletableFuture.completedFuture(cached.iceServer());
         }
-        WebSocket ws = webSocket;
-        if (ws == null || ws.isOutputClosed()) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return sendRequest(ws, METHOD_TURN_AUTH, new JsonArray()).handle((result, err) -> {
-            if (err != null) {
-                String msg = err.getMessage();
-                if (msg != null && msg.contains("-32601")) {
-                    turnAuthUnsupported = true;
-                    SculkLink.LOGGER.debug("Mojang TurnAuth RPC unavailable on prod; using direct STUN");
-                }
-                return null;
+        try {
+            String base = relayUrlSupplier.get().replaceAll("/+$", "");
+            URI relay = URI.create(base);
+            if (!"https".equalsIgnoreCase(relay.getScheme()) || relay.getHost() == null) {
+                throw new IllegalStateException("TURN authentication requires an HTTPS relay URL");
             }
-            JsonObject obj = result.getAsJsonObject();
-            long expSeconds = obj.has("ExpirationInSeconds") ? obj.get("ExpirationInSeconds").getAsLong() : 3600L;
-            JsonArray servers = obj.getAsJsonArray("TurnAuthServers");
-            if (servers == null || servers.isEmpty()) {
-                return null;
-            }
-            RTCIceServer ice = new RTCIceServer();
-            JsonObject first = servers.get(0).getAsJsonObject();
-            ice.username = first.get("Username").getAsString();
-            ice.password = first.get("Password").getAsString();
-            for (JsonElement elem : servers) {
-                JsonArray urls = elem.getAsJsonObject().getAsJsonArray("Urls");
-                if (urls != null) {
-                    for (JsonElement u : urls) {
-                        ice.urls.add(u.getAsString());
+            String username = Minecraft.getInstance().getUser().getName();
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/turn-challenge"))
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build();
+            return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenCompose(response -> {
+                    if (response.statusCode() != 200) {
+                        throw new IllegalStateException("TURN challenge endpoint returned HTTP " + response.statusCode());
                     }
-                }
-            }
-            cachedTurn = new CachedTurn(ice, Instant.now().plusSeconds(expSeconds));
-            return ice;
-        });
+                    String challenge = JsonParser.parseString(response.body()).getAsJsonObject().get("challenge").getAsString();
+                    if (!challenge.matches("[0-9a-f]{32}")) {
+                        throw new IllegalStateException("Invalid TURN challenge");
+                    }
+                    return P2pSessionCrypto.submitMojangJoinProof(httpClient, tokenSupplier.get(), localProfileIdSupplier.get(), challenge)
+                        .thenCompose(ignored -> {
+                            JsonObject body = new JsonObject();
+                            body.addProperty("challenge", challenge);
+                            body.addProperty("username", username);
+                            HttpRequest credentials = HttpRequest.newBuilder(URI.create(base + "/turn-credentials"))
+                                .timeout(Duration.ofSeconds(15))
+                                .header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                                .build();
+                            return httpClient.sendAsync(credentials, HttpResponse.BodyHandlers.ofString());
+                        });
+                })
+                .thenApply(response -> {
+                    if (response.statusCode() != 200) {
+                        throw new IllegalStateException("TURN credential endpoint returned HTTP " + response.statusCode());
+                    }
+                    JsonArray servers = JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonArray("iceServers");
+                    for (JsonElement element : servers) {
+                        JsonObject server = element.getAsJsonObject();
+                        if (!server.has("username") || !server.has("credential")) continue;
+                        RTCIceServer ice = new RTCIceServer();
+                        ice.username = server.get("username").getAsString();
+                        ice.password = server.get("credential").getAsString();
+                        for (JsonElement url : server.getAsJsonArray("urls")) {
+                            String value = url.getAsString();
+                            if (value.startsWith("turn:") || value.startsWith("turns:")) ice.urls.add(value);
+                        }
+                        if (!ice.urls.isEmpty()) {
+                            cachedTurn = new CachedTurn(ice, Instant.now().plusSeconds(82800));
+                            return ice;
+                        }
+                    }
+                    throw new IllegalStateException("TURN credential response has no TURN servers");
+                });
+        } catch (Exception e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     private void connectInternal() {

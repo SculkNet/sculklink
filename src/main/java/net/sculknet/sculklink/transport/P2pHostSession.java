@@ -260,7 +260,7 @@ public final class P2pHostSession {
                 signalingClient.requestTurnAuth()
                     .handle((turnServer, err) -> {
                         if (err != null) {
-                            SculkLink.LOGGER.warn("Mojang TurnAuth unavailable ({}), proceeding with STUN only", err.getMessage());
+                            SculkLink.LOGGER.warn("TURN credentials unavailable ({}), proceeding with STUN only", err.getMessage());
                         }
                         return turnServer;
                     })

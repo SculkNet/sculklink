@@ -1,11 +1,11 @@
 # Architecture and Security
 
-SculkLink separates friend management, signaling, and gameplay traffic so that Minecraft packets travel directly between players without passing through a middleman server.
+SculkLink separates friend management, signaling, and gameplay traffic and uses WebRTC for encrypted gameplay traffic. Connections can be direct or use a TURN relay.
 
 ## Connection Flow
 
 ```text
-Friend (Client)                  Mojang Services               ntfy Relay (on-demand)               Host
+Friend (Client)                  Mojang Services               Signaling relay (on-demand)               Host
       |                                 |                                |                            |
       |--- Open Friends / Click Join ----------------------------------->|--- JOIN_REQUEST (X25519) ->|
       |                                 |                                |<-- JOIN_CHALLENGE ---------|
@@ -15,7 +15,7 @@ Friend (Client)                  Mojang Services               ntfy Relay (on-de
       |                                 |                                |<-- JOIN_ACCEPTED ----------|
       |<== Encrypted OFFER / ANSWER / ICE (ephemeral X25519 AES-GCM) ===>|<==========================>|
       |                                 |                                |   (relay WS closes)        |
-      |<==================== Direct WebRTC DTLS Tunnel (Minecraft TCP) ==============================>|
+      |<==================== WebRTC DTLS Tunnel, direct or via TURN ==============================>|
 ```
 
 ## Security Properties
@@ -40,11 +40,11 @@ Both sides derive a 256-bit AES-GCM session key from the ephemeral `X25519` shar
 
 - Idle clients hold **0** WebSockets to the signaling relay.
 - Opening the Friends List opens the relay WebSocket only while the screen is open.
-- Clicking **Join** holds the relay WebSocket only during the handshake and closes it as soon as the direct WebRTC DataChannel opens.
+- Clicking **Join** holds the relay WebSocket only during the handshake and closes it as soon as the WebRTC DataChannel opens.
 - Hosting holds the relay WebSocket only while **Multiplayer** is set to **Online**.
 - All signaling POST requests send `Cache: no` so the relay does not store payloads.
 
-### 4. Direct Encrypted Gameplay and Server Access Control
+### 4. Encrypted Gameplay and Server Access Control
 
 - Once connected, Minecraft TCP traffic is bridged over a local loopback socket (`127.0.0.1`) into the WebRTC DataChannel, which enforces DTLS encryption end-to-end.
 - On the host's integrated server, `PlayerListMixin` checks that every connecting player's verified Mojang UUID is on the host's Friends List. Non-friends are rejected even if they reach the local port.
