@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Syrup-Studios/RepoDocs/main/public/schemas/repodocs.schema.json
+schema: 1
+name: SculkLink
+summary: Backports Mojang's native Friends List and direct peer-to-peer world hosting to Minecraft 1.21.1 with no central game servers.
+type: minecraft
+category: mod
+modId: sculklink
+owners:
+  - SculkNet
+gameVersions:
+  - "1.21.1"
+loaders:
+  - fabric
+  - neoforge
+tags:
+  - multiplayer
+  - friends
+  - p2p
+  - webrtc
+  - client-side
+defaultLocale: en
