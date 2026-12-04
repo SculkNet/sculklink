@@ -39,7 +39,7 @@ public final class FriendsListConfirmScreen extends Screen {
     private int linkBottom;
 
     public FriendsListConfirmScreen(Screen parent, Runnable onEnabled) {
-        super(Component.literal("Friends List"));
+        super(Component.translatable("sculklink.ui.friends.confirm.title"));
         this.parent = parent;
         this.onEnabled = onEnabled;
     }
@@ -48,7 +48,7 @@ public final class FriendsListConfirmScreen extends Screen {
     protected void init() {
         this.contentWidth = Math.max(220, Math.min(300, this.width - 140));
         this.introLines = this.font.split(
-            Component.literal("Use your Friends List to send and receive friend requests."),
+            Component.translatable("sculklink.ui.friends.confirm.intro"),
             this.contentWidth
         );
         this.contentHeight = 16 + introLines.size() * 11 + 8 + 22 + 14 + 20;
@@ -60,10 +60,10 @@ public final class FriendsListConfirmScreen extends Screen {
         int buttonsX = this.width / 2 - (buttonWidth * 2 + gap) / 2;
         int buttonsY = this.contentTop + this.contentHeight - 20;
 
-        this.turnOnButton = addRenderableWidget(Button.builder(Component.literal("Turn ON"), b -> onTurnOn())
+        this.turnOnButton = addRenderableWidget(Button.builder(Component.translatable("sculklink.ui.friends.confirm.turn_on"), b -> onTurnOn())
             .bounds(buttonsX, buttonsY, buttonWidth, 20)
             .build());
-        this.turnOffButton = addRenderableWidget(Button.builder(Component.literal("Turn OFF"), b -> onClose())
+        this.turnOffButton = addRenderableWidget(Button.builder(Component.translatable("sculklink.ui.friends.confirm.turn_off"), b -> onClose())
             .bounds(buttonsX + buttonWidth + gap, buttonsY, buttonWidth, 20)
             .build());
     }
@@ -80,7 +80,7 @@ public final class FriendsListConfirmScreen extends Screen {
                 if (result == ActionResult.SUCCESS) {
                     onEnabled.run();
                 } else {
-                    SculkFriendToast.show(null, "", Component.literal("An unexpected error occurred while updating your Friends List. Please try again later."));
+                    SculkFriendToast.show(null, "", Component.translatable("sculklink.ui.friends.confirm.error"));
                     onClose();
                 }
             })
@@ -136,9 +136,9 @@ public final class FriendsListConfirmScreen extends Screen {
         }
         y += 8;
 
-        graphics.drawCenteredString(this.font, Component.literal("Manage online safety settings with your"), centerX, y, 0xA0A0A0);
+        graphics.drawCenteredString(this.font, Component.translatable("sculklink.ui.friends.confirm.safety_prefix"), centerX, y, 0xA0A0A0);
         y += 11;
-        Component linkComp = Component.literal("Microsoft account.").withStyle(ChatFormatting.UNDERLINE);
+        Component linkComp = Component.translatable("sculklink.ui.friends.safety_link").withStyle(ChatFormatting.UNDERLINE);
         int lw = this.font.width(linkComp);
         linkLeft = centerX - lw / 2;
         linkRight = centerX + lw / 2;

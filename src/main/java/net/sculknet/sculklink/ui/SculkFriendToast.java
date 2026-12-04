@@ -46,23 +46,23 @@ public final class SculkFriendToast implements Toast {
     }
 
     public static void showRequestSent(String targetName) {
-        show(null, targetName, Component.literal("Friend request sent to " + targetName));
+        show(null, targetName, Component.translatable("sculklink.toast.request_sent", targetName));
     }
 
     public static void showRequestReceived(UUID uuid, String name) {
-        show(uuid, name, Component.literal(name + " sent you a friend request"));
+        show(uuid, name, Component.translatable("sculklink.toast.request_received", name));
     }
 
     public static void showRequestAccepted(UUID uuid, String name) {
-        show(uuid, name, Component.literal("You are now friends with " + name));
+        show(uuid, name, Component.translatable("sculklink.toast.request_accepted", name));
     }
 
     public static void showFriendAdded(UUID uuid, String name) {
-        show(uuid, name, Component.literal(name + " accepted your friend request"));
+        show(uuid, name, Component.translatable("sculklink.toast.friend_added", name));
     }
 
     public static void showFriendRemoved(UUID uuid, String name) {
-        show(uuid, name, Component.literal(name + " has been removed from your friends list"));
+        show(uuid, name, Component.translatable("sculklink.toast.friend_removed", name));
     }
 
     private int contentHeight() {
@@ -93,7 +93,7 @@ public final class SculkFriendToast implements Toast {
 
         int textLeft;
         if (playerUuid != null) {
-            PlayerSkin skin = FriendsScreen.resolveSkinStatic(playerUuid, playerName);
+            PlayerSkin skin = FriendSkinCache.resolve(playerUuid, playerName);
             PlayerFaceRenderer.draw(graphics, skin, 6, 6, FACE_SIZE);
             textLeft = TEXT_LEFT_WITH_FACE;
         } else {
