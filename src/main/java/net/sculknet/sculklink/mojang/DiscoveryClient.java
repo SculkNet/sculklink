@@ -100,7 +100,8 @@ public final class DiscoveryClient {
                 return fallback;
             }
             return uri;
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Malformed discovery entry for {}/{}: {}", service, endpoint, e.getMessage());
             return fallback;
         }
     }
@@ -119,7 +120,8 @@ public final class DiscoveryClient {
                 || lowerHost.endsWith(".minecraftservices.com")
                 || lowerHost.endsWith(".minecraft-services.net");
             return secureScheme && trustedHost;
-        } catch (Exception ignored) {
+        } catch (IllegalArgumentException e) {
+            SculkLink.LOGGER.debug("Invalid URI in discovery document '{}': {}", rawUri, e.getMessage());
             return false;
         }
     }

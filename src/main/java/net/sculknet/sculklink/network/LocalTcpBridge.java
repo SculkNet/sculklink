@@ -48,7 +48,8 @@ public final class LocalTcpBridge implements AutoCloseable {
                 Socket accepted = listener.accept();
                 try {
                     listener.close();
-                } catch (IOException ignored) {
+                } catch (IOException e) {
+                    SculkLink.LOGGER.debug("Error closing bridge accept socket: {}", e.getMessage());
                 }
                 accepted.setTcpNoDelay(true);
                 bridge.startSocket(accepted);
@@ -135,7 +136,12 @@ public final class LocalTcpBridge implements AutoCloseable {
                 slice.flip();
                 channel.send(new RTCDataChannelBuffer(slice, true));
             }
-        } catch (Exception ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            if (!closed.get()) {
+                SculkLink.LOGGER.debug("TCP-to-WebRTC pump stopped: {}", e.getMessage());
+            }
         } finally {
             close();
         }
@@ -151,20 +157,23 @@ public final class LocalTcpBridge implements AutoCloseable {
             if (s != null) {
                 s.close();
             }
-        } catch (Exception ignored) {
+        } catch (IOException e) {
+            SculkLink.LOGGER.debug("Error closing bridge TCP socket: {}", e.getMessage());
         }
         try {
             ServerSocket ss = serverSocket;
             if (ss != null) {
                 ss.close();
             }
-        } catch (Exception ignored) {
+        } catch (IOException e) {
+            SculkLink.LOGGER.debug("Error closing bridge server socket: {}", e.getMessage());
         }
         try {
             if (channel.getState() != RTCDataChannelState.CLOSED) {
                 channel.close();
             }
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Error closing bridge WebRTC channel: {}", e.getMessage());
         }
     }
 }

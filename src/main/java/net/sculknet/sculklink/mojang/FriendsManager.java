@@ -302,7 +302,8 @@ public final class FriendsManager implements AutoCloseable {
         for (Runnable listener : changeListeners) {
             try {
                 listener.run();
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Friends change listener threw: {}", e.getMessage());
             }
         }
     }
@@ -311,7 +312,8 @@ public final class FriendsManager implements AutoCloseable {
     public void close() {
         try {
             apiClient.updatePresence(PresenceStatus.OFFLINE);
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Failed to send offline presence on shutdown: {}", e.getMessage());
         }
         poller.shutdownNow();
     }

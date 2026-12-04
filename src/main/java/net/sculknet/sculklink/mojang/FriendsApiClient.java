@@ -309,7 +309,8 @@ public final class FriendsApiClient {
             if (obj.has("lastUpdated") && !obj.get("lastUpdated").isJsonNull()) {
                 try {
                     updated = Instant.parse(obj.get("lastUpdated").getAsString());
-                } catch (Exception ignored) {
+                } catch (RuntimeException e) {
+                    SculkLink.LOGGER.debug("Invalid lastUpdated timestamp in presence response: {}", e.getMessage());
                 }
             }
             if (profileId != null) {
@@ -339,7 +340,8 @@ public final class FriendsApiClient {
                     + "-" + raw.substring(16, 20) + "-" + raw.substring(20);
             }
             return UUID.fromString(raw);
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Failed to parse UUID element '{}': {}", element, e.getMessage());
             return null;
         }
     }
