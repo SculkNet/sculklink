@@ -13,7 +13,7 @@ mod:
 
 publish:
   release_type: "alpha"
-  modrinth: ""
+  modrinth: "cqbNj1wC"
   curseforge: ""
 
 loomx.loom_version: "1.19.7"
