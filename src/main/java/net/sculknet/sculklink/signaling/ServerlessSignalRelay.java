@@ -54,11 +54,11 @@ public final class ServerlessSignalRelay implements AutoCloseable {
         return t;
     });
 
+    private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff(executor, INITIAL_RECONNECT_MS, MAX_RECONNECT_MS);
+
     private volatile boolean closed;
     private volatile WebSocket webSocket;
     private volatile CompletableFuture<Void> connectFuture;
-    private long reconnectDelayMs = INITIAL_RECONNECT_MS;
-    private ScheduledFuture<?> reconnectTask;
 
     public ServerlessSignalRelay(
         HttpClient httpClient,
@@ -127,11 +127,7 @@ public final class ServerlessSignalRelay implements AutoCloseable {
         if (!activeLeases.isEmpty()) {
             return;
         }
-        ScheduledFuture<?> task = reconnectTask;
-        if (task != null) {
-            task.cancel(false);
-            reconnectTask = null;
-        }
+        reconnectBackoff.cancel();
         CompletableFuture<Void> inFlight = connectFuture;
         if (inFlight != null && !inFlight.isDone()) {
             inFlight.complete(null);
@@ -143,7 +139,8 @@ public final class ServerlessSignalRelay implements AutoCloseable {
             try {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "idle");
                 SculkLink.LOGGER.info("Closed idle serverless P2P signal relay WebSocket");
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error closing idle relay WebSocket: {}", e.getMessage());
             }
         }
     }
@@ -239,14 +236,15 @@ public final class ServerlessSignalRelay implements AutoCloseable {
                     } else if (closed || activeLeases.isEmpty()) {
                         try {
                             ws.sendClose(WebSocket.NORMAL_CLOSURE, "idle");
-                        } catch (Exception ignored) {
+                        } catch (RuntimeException e) {
+                            SculkLink.LOGGER.debug("Error closing unused relay WebSocket: {}", e.getMessage());
                         }
                         if (readyFuture != null) {
                             readyFuture.complete(null);
                         }
                     } else {
                         this.webSocket = ws;
-                        this.reconnectDelayMs = INITIAL_RECONNECT_MS;
+                        reconnectBackoff.reset();
                         SculkLink.LOGGER.info("Connected to serverless P2P signal relay");
                         if (readyFuture != null) {
                             readyFuture.complete(null);
@@ -266,13 +264,7 @@ public final class ServerlessSignalRelay implements AutoCloseable {
         if (closed || activeLeases.isEmpty()) {
             return;
         }
-        ScheduledFuture<?> existing = reconnectTask;
-        if (existing != null && !existing.isDone()) {
-            return;
-        }
-        long delay = reconnectDelayMs;
-        reconnectDelayMs = Math.min(MAX_RECONNECT_MS, reconnectDelayMs * 2);
-        reconnectTask = executor.schedule(() -> connectInternal(null), delay, TimeUnit.MILLISECONDS);
+        reconnectBackoff.schedule(() -> connectInternal(null));
     }
 
     private void handleIncomingEvent(String rawText) {
@@ -397,16 +389,14 @@ public final class ServerlessSignalRelay implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        ScheduledFuture<?> task = reconnectTask;
-        if (task != null) {
-            task.cancel(false);
-        }
+        reconnectBackoff.cancel();
         WebSocket ws = webSocket;
         webSocket = null;
         if (ws != null) {
             try {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "shutdown");
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error closing relay WebSocket during shutdown: {}", e.getMessage());
             }
         }
         executor.shutdownNow();

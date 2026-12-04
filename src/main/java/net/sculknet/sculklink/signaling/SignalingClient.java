@@ -72,15 +72,15 @@ public final class SignalingClient implements AutoCloseable {
     private final List<BiConsumer<UUID, P2pSignalMessage>> peerSignalListeners = new CopyOnWriteArrayList<>();
     private final Map<String, CompletableFuture<JsonElement>> pendingRequests = new ConcurrentHashMap<>();
 
+    private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff(executor, INITIAL_RECONNECT_MS, MAX_RECONNECT_MS);
+
     private volatile boolean closed;
     private volatile boolean authRejected;
     private volatile boolean turnAuthUnsupported;
     private volatile WebSocket webSocket;
     private volatile Duration pingInterval = Duration.ofSeconds(50);
     private volatile CachedTurn cachedTurn;
-    private long reconnectDelayMs = INITIAL_RECONNECT_MS;
     private ScheduledFuture<?> pingTask;
-    private ScheduledFuture<?> reconnectTask;
 
     public SignalingClient(
         HttpClient httpClient,
@@ -267,7 +267,7 @@ public final class SignalingClient implements AutoCloseable {
                         scheduleReconnect();
                     } else {
                         this.webSocket = ws;
-                        this.reconnectDelayMs = INITIAL_RECONNECT_MS;
+                        reconnectBackoff.reset();
                         SculkLink.LOGGER.info("Connected to Mojang signaling service");
                         startPingLoop(ws);
                     }
@@ -301,13 +301,7 @@ public final class SignalingClient implements AutoCloseable {
         if (closed || authRejected) {
             return;
         }
-        ScheduledFuture<?> existing = reconnectTask;
-        if (existing != null && !existing.isDone()) {
-            return;
-        }
-        long delay = reconnectDelayMs;
-        reconnectDelayMs = Math.min(MAX_RECONNECT_MS, reconnectDelayMs * 2);
-        reconnectTask = executor.schedule(this::connectInternal, delay, TimeUnit.MILLISECONDS);
+        reconnectBackoff.schedule(this::connectInternal);
     }
 
     private CompletableFuture<Void> sendNotification(WebSocket ws, String method, JsonElement params) {
@@ -400,7 +394,8 @@ public final class SignalingClient implements AutoCloseable {
                         if (obj.has("lastUpdated") && !obj.get("lastUpdated").isJsonNull()) {
                             try {
                                 updated = Instant.parse(obj.get("lastUpdated").getAsString());
-                            } catch (Exception ignored) {
+                            } catch (RuntimeException e) {
+                                SculkLink.LOGGER.debug("Invalid lastUpdated timestamp in presence push: {}", e.getMessage());
                             }
                         }
                         if (profileId != null) {
@@ -485,7 +480,8 @@ public final class SignalingClient implements AutoCloseable {
                 return Duration.ofSeconds(Math.max(5, h * 3600 + m * 60 + s));
             }
             return Duration.ofSeconds(Math.max(5, Long.parseLong(raw)));
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Invalid signaling pingFrequency '{}', defaulting to 50s", raw);
             return Duration.ofSeconds(50);
         }
     }
@@ -495,15 +491,13 @@ public final class SignalingClient implements AutoCloseable {
         closed = true;
         serverlessRelay.close();
         cancelPing();
-        ScheduledFuture<?> rt = reconnectTask;
-        if (rt != null) {
-            rt.cancel(false);
-        }
+        reconnectBackoff.cancel();
         WebSocket ws = webSocket;
         if (ws != null) {
             try {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "Closing");
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Error closing Mojang signaling WebSocket: {}", e.getMessage());
             }
             webSocket = null;
         }
