@@ -92,6 +92,8 @@ public final class SculkLink {
                 FriendsScreen.openOrConfirm(mc, null);
             }
             friendsKeyWasDown = down;
+        } else {
+            friendsKeyWasDown = false;
         }
 
         // Stop hosting cleanly if player left the singleplayer world.
