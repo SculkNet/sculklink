@@ -13,8 +13,12 @@ import net.sculknet.sculklink.transport.WebRtcPeerManager;
 
 import java.security.KeyPair;
 import java.security.PublicKey;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -24,6 +28,7 @@ public final class P2pClientConnector {
 
     private volatile PendingJoin pendingJoin;
     private volatile LocalTcpBridge activeBridge;
+    private final List<LocalUdpBridge> activeUdpBridges = new CopyOnWriteArrayList<>();
 
     public P2pClientConnector(SignalingClient signalingClient, WebRtcPeerManager webRtcPeerManager) {
         this.signalingClient = signalingClient;
@@ -70,6 +75,10 @@ public final class P2pClientConnector {
         if (bridge != null) {
             bridge.close();
         }
+        for (LocalUdpBridge udpBridge : activeUdpBridges) {
+            udpBridge.close();
+        }
+        activeUdpBridges.clear();
         PendingJoin join = pendingJoin;
         pendingJoin = null;
         if (join != null) {
@@ -126,7 +135,33 @@ public final class P2pClientConnector {
                         }
                         return turnServer;
                     })
-                    .thenCompose(turnServer -> webRtcPeerManager.createClientOffer(join.hostProfileId(), join.sessionId(), turnServer, signalingClient))
+                    .thenCompose(turnServer -> {
+                        List<Integer> udpPorts = List.of();
+                        if (SculkLink.getConfig().enableUdpBridge) {
+                            Set<Integer> merged = new LinkedHashSet<>(SculkLink.getConfig().udpBridgePorts);
+                            if (signal.udpPorts() != null) {
+                                merged.addAll(signal.udpPorts());
+                            }
+                            udpPorts = List.copyOf(merged);
+                        }
+                        return webRtcPeerManager.createClientOffer(
+                            join.hostProfileId(),
+                            join.sessionId(),
+                            turnServer,
+                            signalingClient,
+                            udpPorts,
+                            (udpPort, udpChannel) -> {
+                                try {
+                                    LocalUdpBridge udpBridge = LocalUdpBridge.listenForLocalClient(udpChannel, udpPort);
+                                    activeUdpBridges.add(udpBridge);
+                                    SculkLink.LOGGER.info("WebRTC UDP bridge listening on 127.0.0.1:{}", udpPort);
+                                } catch (Exception e) {
+                                    SculkLink.LOGGER.warn("Could not bind local UDP bridge port {}: {}", udpPort, e.getMessage());
+                                    udpChannel.close();
+                                }
+                            }
+                        );
+                    })
                     .thenAccept(channel -> {
                         if (!join.connected().compareAndSet(false, true)) {
                             channel.close();

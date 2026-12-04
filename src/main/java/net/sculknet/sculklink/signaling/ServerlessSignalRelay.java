@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.config.SculkLinkConfig;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -192,8 +193,13 @@ public final class ServerlessSignalRelay implements AutoCloseable {
 
             return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                 .thenAccept(resp -> {
-                    if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                        SculkLink.LOGGER.warn("Serverless signal relay POST {} returned HTTP {}", message.type(), resp.statusCode());
+                    int code = resp.statusCode();
+                    if (code == 429) {
+                        SculkLink.LOGGER.warn("Serverless signal relay POST {} returned HTTP 429", message.type());
+                        throw new IllegalStateException("Signal relay rate limited (HTTP 429); wait a moment and try again");
+                    }
+                    if (code < 200 || code >= 300) {
+                        SculkLink.LOGGER.warn("Serverless signal relay POST {} returned HTTP {}", message.type(), code);
                     }
                 });
         } catch (Exception e) {
@@ -379,7 +385,7 @@ public final class ServerlessSignalRelay implements AutoCloseable {
     }
 
     private static String normalizeBaseUrl(String raw) {
-        String url = (raw == null || raw.isBlank()) ? "https://ntfy.sh" : raw.trim();
+        String url = (raw == null || raw.isBlank()) ? SculkLinkConfig.DEFAULT_SIGNAL_RELAY_URL : raw.trim();
         while (url.endsWith("/")) {
             url = url.substring(0, url.length() - 1);
         }

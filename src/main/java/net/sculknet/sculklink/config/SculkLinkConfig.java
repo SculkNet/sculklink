@@ -11,12 +11,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class SculkLinkConfig {
+    public static final String DEFAULT_SIGNAL_RELAY_URL = "https://sculklink-relay.salad-4fe.workers.dev";
+    private static final String LEGACY_DEFAULT_SIGNAL_RELAY_URL = "https://ntfy.sh";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public boolean enableUpnp = false;
     public boolean sharePresence = true;
     public boolean preferDirectP2p = true;
-    public String signalRelayUrl = "https://ntfy.sh";
+    public boolean enableUdpBridge = true;
+    public List<Integer> udpBridgePorts = new ArrayList<>(List.of(24454));
+    public String signalRelayUrl = DEFAULT_SIGNAL_RELAY_URL;
     public List<String> stunServers = new ArrayList<>(List.of(
         "stun:stun.l.google.com:19302",
         "stun:stun.cloudflare.com:3478"
@@ -28,14 +32,23 @@ public final class SculkLinkConfig {
             try {
                 SculkLinkConfig loaded = GSON.fromJson(Files.readString(file), SculkLinkConfig.class);
                 if (loaded != null) {
-                    if (loaded.signalRelayUrl == null || loaded.signalRelayUrl.isBlank()) {
-                        loaded.signalRelayUrl = "https://ntfy.sh";
+                    boolean migrated = false;
+                    if (loaded.udpBridgePorts == null) {
+                        loaded.udpBridgePorts = new ArrayList<>(List.of(24454));
+                    }
+                    if (loaded.signalRelayUrl == null || loaded.signalRelayUrl.isBlank()
+                        || isLegacyDefaultRelay(loaded.signalRelayUrl)) {
+                        loaded.signalRelayUrl = DEFAULT_SIGNAL_RELAY_URL;
+                        migrated = true;
                     }
                     if (loaded.stunServers == null || loaded.stunServers.isEmpty()) {
                         loaded.stunServers = new ArrayList<>(List.of(
                             "stun:stun.l.google.com:19302",
                             "stun:stun.cloudflare.com:3478"
                         ));
+                    }
+                    if (migrated) {
+                        loaded.save(configDir);
                     }
                     return loaded;
                 }
@@ -46,6 +59,14 @@ public final class SculkLinkConfig {
         SculkLinkConfig defaults = new SculkLinkConfig();
         defaults.save(configDir);
         return defaults;
+    }
+
+    private static boolean isLegacyDefaultRelay(String url) {
+        String normalized = url.trim();
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized.equalsIgnoreCase(LEGACY_DEFAULT_SIGNAL_RELAY_URL);
     }
 
     public void save(Path configDir) {

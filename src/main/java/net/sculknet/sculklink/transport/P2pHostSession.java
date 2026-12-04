@@ -8,6 +8,7 @@ import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendsManager;
 import net.sculknet.sculklink.network.LocalTcpBridge;
+import net.sculknet.sculklink.network.LocalUdpBridge;
 import net.sculknet.sculklink.signaling.P2pSessionCrypto;
 import net.sculknet.sculklink.signaling.P2pSignalMessage;
 import net.sculknet.sculklink.signaling.SignalingClient;
@@ -15,9 +16,11 @@ import net.sculknet.sculklink.signaling.SignalingClient;
 import java.security.KeyPair;
 import java.security.PublicKey;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +34,7 @@ public final class P2pHostSession {
     private final UpnpPortMapper upnpPortMapper;
     private final WebRtcPeerManager webRtcPeerManager;
     private final List<LocalTcpBridge> bridges = new CopyOnWriteArrayList<>();
+    private final List<LocalUdpBridge> udpBridges = new CopyOnWriteArrayList<>();
     private final Map<String, PendingChallenge> pendingChallenges = new ConcurrentHashMap<>();
     private final Map<String, UUID> acceptedSessions = new ConcurrentHashMap<>();
 
@@ -158,6 +162,10 @@ public final class P2pHostSession {
             bridge.close();
         }
         bridges.clear();
+        for (LocalUdpBridge udpBridge : udpBridges) {
+            udpBridge.close();
+        }
+        udpBridges.clear();
         webRtcPeerManager.closeAllPeers();
         CompletableFuture.runAsync(upnpPortMapper::unmapActive);
         Minecraft mc = Minecraft.getInstance();
@@ -240,7 +248,7 @@ public final class P2pHostSession {
                     SculkLink.LOGGER.info("Verified friend {} via Mojang hasJoined (session {})", challenge.friendName(), signal.sessionId());
                     signalingClient.registerSessionKey(signal.sessionId(), challenge.sessionAesKey());
                     acceptedSessions.put(signal.sessionId(), fromProfileId);
-                    signalingClient.sendClientMessage(fromProfileId, P2pSignalMessage.joinAccepted(signal.sessionId()));
+                    signalingClient.sendClientMessage(fromProfileId, P2pSignalMessage.joinAccepted(signal.sessionId(), collectActiveUdpPorts()));
                 });
             }
             case OFFER -> {
@@ -264,6 +272,18 @@ public final class P2pHostSession {
                         signalingClient,
                         channel -> {
                             try {
+                                int udpPort = WebRtcPeerManager.parseUdpChannelPort(channel.getLabel());
+                                if (udpPort > 0) {
+                                    if (!collectActiveUdpPorts().contains(udpPort)) {
+                                        SculkLink.LOGGER.debug("Ignoring disallowed UDP bridge port {} from {}", udpPort, fromProfileId);
+                                        channel.close();
+                                        return;
+                                    }
+                                    LocalUdpBridge udpBridge = LocalUdpBridge.attachToLocalServer(channel, udpPort);
+                                    udpBridges.add(udpBridge);
+                                    SculkLink.LOGGER.info("Bridged WebRTC UDP port {} for peer {}", udpPort, fromProfileId);
+                                    return;
+                                }
                                 LocalTcpBridge bridge = LocalTcpBridge.attachToLocalServer(channel, lanPort);
                                 bridges.add(bridge);
                                 SculkLink.LOGGER.info("Bridged WebRTC peer {} to integrated server port {}", fromProfileId, lanPort);
@@ -280,6 +300,49 @@ public final class P2pHostSession {
             default -> {
             }
         }
+    }
+
+    private List<Integer> collectActiveUdpPorts() {
+        if (!SculkLink.getConfig().enableUdpBridge) {
+            return List.of();
+        }
+        Set<Integer> ports = new LinkedHashSet<>();
+        if (lanPort >= 1024 && lanPort <= 65535) {
+            ports.add(lanPort);
+        }
+        for (Integer port : SculkLink.getConfig().udpBridgePorts) {
+            if (port != null && port >= 1024 && port <= 65535) {
+                ports.add(port);
+            }
+        }
+        int voicechatPort = detectSimpleVoiceChatPort();
+        if (voicechatPort >= 1024 && voicechatPort <= 65535) {
+            ports.add(voicechatPort);
+        }
+        return List.copyOf(ports);
+    }
+
+    private static int detectSimpleVoiceChatPort() {
+        try {
+            Class<?> voicechatClass = Class.forName("de.maxhenkel.voicechat.Voicechat");
+            Object serverEvents = voicechatClass.getField("SERVER").get(null);
+            if (serverEvents == null) {
+                return -1;
+            }
+            Object server = serverEvents.getClass().getMethod("getServer").invoke(serverEvents);
+            if (server == null) {
+                return -1;
+            }
+            Object portObj = server.getClass().getMethod("getPort").invoke(server);
+            if (portObj instanceof Integer port && port >= 1024 && port <= 65535) {
+                return port;
+            }
+        } catch (ClassNotFoundException e) {
+            // Simple Voice Chat is not installed.
+        } catch (ReflectiveOperationException e) {
+            SculkLink.LOGGER.debug("Could not query Simple Voice Chat server port: {}", e.getMessage());
+        }
+        return -1;
     }
 
     private record PendingChallenge(

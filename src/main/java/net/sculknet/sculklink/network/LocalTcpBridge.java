@@ -30,9 +30,13 @@ public final class LocalTcpBridge implements AutoCloseable {
         this.channel = channel;
     }
 
+    private static InetAddress ipv4Loopback() throws IOException {
+        return InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+    }
+
     public static LocalTcpBridge attachToLocalServer(RTCDataChannel channel, int lanPort) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
-        Socket socket = new Socket(InetAddress.getLoopbackAddress(), lanPort);
+        Socket socket = new Socket(ipv4Loopback(), lanPort);
         socket.setTcpNoDelay(true);
         bridge.startSocket(socket);
         return bridge;
@@ -40,18 +44,14 @@ public final class LocalTcpBridge implements AutoCloseable {
 
     public static LocalTcpBridge listenForLocalClient(RTCDataChannel channel) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
-        ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+        ServerSocket listener = new ServerSocket(0, 4, ipv4Loopback());
         bridge.serverSocket = listener;
         bridge.registerChannelObserver();
         Thread acceptThread = new Thread(() -> {
             try {
                 Socket accepted = listener.accept();
-                try {
-                    listener.close();
-                } catch (IOException e) {
-                    SculkLink.LOGGER.debug("Error closing bridge accept socket: {}", e.getMessage());
-                }
                 accepted.setTcpNoDelay(true);
+                SculkLink.LOGGER.debug("Local TCP bridge accepted connection on 127.0.0.1:{}", listener.getLocalPort());
                 bridge.startSocket(accepted);
             } catch (IOException e) {
                 if (!bridge.closed.get()) {

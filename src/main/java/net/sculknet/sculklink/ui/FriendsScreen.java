@@ -242,11 +242,22 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
 
     @Override
     public void onJoinFriend(FriendDto friend) {
+        if (actionInFlight) {
+            return;
+        }
+        actionInFlight = true;
+        listPanel.setButtonsEnabled(false);
         setStatus(Component.translatable("sculklink.ui.friends.connecting", friend.name()), 0x55FFFF);
         SculkLink.getClientConnector().joinFriend(friend.profileId(), friend.name(), this)
             .whenComplete((msg, err) -> Minecraft.getInstance().execute(() -> {
+                actionInFlight = false;
+                listPanel.setButtonsEnabled(true);
                 if (err != null) {
-                    setStatus(Component.translatable("sculklink.ui.friends.join_failed", err.getMessage()), 0xFF5555);
+                    Throwable cause = err instanceof java.util.concurrent.CompletionException && err.getCause() != null ? err.getCause() : err;
+                    String reason = cause instanceof java.util.concurrent.TimeoutException
+                        ? "Connection timed out"
+                        : (cause.getMessage() != null && !cause.getMessage().isBlank() ? cause.getMessage() : cause.getClass().getSimpleName());
+                    setStatus(Component.translatable("sculklink.ui.friends.join_failed", reason), 0xFF5555);
                 } else {
                     setStatus(Component.literal(msg), 0x55FF55);
                 }
