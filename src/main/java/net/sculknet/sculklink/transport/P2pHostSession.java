@@ -359,15 +359,6 @@ public final class P2pHostSession {
         return onlineListener.isOpening(server);
     }
 
-    /** Client thread only. Returns false when the local network cannot reach the port. */
-    public boolean keepOpenForLan(IntegratedServer server) {
-        return onlineListener.keepForLan(server);
-    }
-
-    public boolean isOpenToLan(IntegratedServer server) {
-        return server.isPublished() && !onlineListener.isOnlineOnly(server);
-    }
-
     /** False as soon as the world closes, before the next tick ends the session. */
     private boolean isLive(ActiveSession session) {
         return active == session && session.server.isRunning();

@@ -109,60 +109,7 @@ The client keeps each friend's hosting state for 45 seconds and only queries fri
 | Bridge write queue | 8 MB or 8192 messages, 10 seconds per write |
 | Join tunnel | One connection, within 30 seconds |
 
-A host rejects reused session IDs. It accepts one `sculklink-mc` data channel and one channel for each UDP port in its `JOIN_ACCEPTED`, and closes any other channel before it opens a socket. A guest opens a UDP port only if both its own `udpBridgePorts` and the host list it.
-
-When a guest session fails or closes, or hosting stops, its keys, registry entry, data channels, WebRTC connection, and bridges are released together.
-
-## Access Control
-
-The host checks that the active access policy allows the sender that the relay authenticated: at a host query, the join request, and the join proof, before it sends `JOIN_ACCEPTED`, at the offer, and when a data channel opens. The built-in Friends policy allows the host's Mojang Friends List. A change applies from the next check. An action that already passed a check can still complete, and the integrated server checks again at login. Players already in the world stay.
-
-The friends policy uses the last list that Mojang confirmed:
-
-- A friend you remove on this client is denied immediately and stays denied until Mojang sends a new list.
-- A friend that Mojang reports as removed, for example because they removed you, is denied immediately. SculkLink also drops that player's cached presence and hosting state and fetches the list again. The player stays denied until a full list requested after the report shows the friendship.
-- A list older than 10 minutes denies everyone until a fetch succeeds. This stops new discovery replies, joins, and logins.
-
-## Login on the Integrated Server
-
-Minecraft traffic enters the DTLS-encrypted WebRTC data channel through a loopback socket (`127.0.0.1`). The host records the local port of each of these bridge connections and the profile that authenticated on its tunnel. At login, `PlayerListMixin` checks the verified Mojang UUID:
-
-| Connection | Allowed |
-| --- | --- |
-| Game bridge | Only the profile that authenticated on it, while the policy allows it. |
-| Host's own profile, not through a bridge | Yes. |
-| Other connection to a LAN publication that you asked for | Only while the policy allows it. |
-| Other connection to a port that online hosting opened | No. |
-
-These rules apply while online hosting is active. Bridge connections of ended hosting are rejected. Minecraft's normal login checks still apply. After online hosting stops, a LAN publication that you asked for behaves like vanilla.
-
-## Listener Ownership
-
-Minecraft has one port for LAN and online hosting. SculkLink records who opened it.
-
-- SculkLink closes a port that online hosting opened when hosting stops or fails. It disconnects the network connections that used it and marks the world as not published. Minecraft has no call for this, so SculkLink changes the server state through mixin accessors.
-- The login restriction stays after the port closes, until the world is published again.
-- A LAN publication that existed before online hosting stays open. This includes `/publish`.
-- If you set **Multiplayer** to **LAN** during online hosting, the port stays open and becomes reachable on the local network. Online hosting turns off, which disconnects guests on SculkLink tunnels. LAN players can then join.
-- If you set **Multiplayer** to **OFF**, a LAN publication that you asked for stays open until you leave the world. The chat message says so.
-
-A port that only online hosting uses listens on `127.0.0.1`, so other computers cannot connect to it. The game bridges use that address, and the login check remains as a second control. SculkLink also holds back the Minecraft LAN announcement.
-
-When you ask for LAN while such a port is open:
-
-- SculkLink keeps the `127.0.0.1` listener and adds a listener on the same port for each other address of the active network interfaces, except IPv6 link-local addresses.
-- Then the LAN announcement starts and online hosting turns off. Guests on SculkLink tunnels are disconnected. The host stays in the world.
-- An address that appears later, for example from a VPN, has no listener. To include it, leave the world and open it to LAN again.
-- If no IPv4 address can be opened, SculkLink closes the listeners that it added and keeps only the `127.0.0.1` listener. The chat shows an error, online hosting continues, and the world stays closed to LAN.
-
-Minecraft cannot close a LAN publication, and SculkLink does not add this. After you ask for LAN, the world stays reachable on the local network until you leave it, even if you set **Multiplayer** to **Online** again. A LAN publication that Minecraft opened itself listens on all network interfaces.
-
-## Local Bridges
-
-- Data from a data channel goes to a queue of at most 8 MB and 8192 messages, and a separate thread writes it to the local socket. A full queue, or a write that takes more than 10 seconds, closes the bridge.
-- The join tunnel accepts one connection, within 30 seconds after it opens. Then the port closes.
-- The UDP bridge of a guest serves the first local source that sends a datagram and drops all other sources.
-- The UDP socket of a host is connected to the local server port, so only that endpoint can reply.
+A host rejects reused session IDs and unexpected data channels. A guest opens a UDP port only if both its own `udpBridgePorts` and the host list it. The UDP bridge of a guest serves the first local program that sends to it.
 
 ## Native Library
 

@@ -191,23 +191,14 @@ public final class HostWorldScreen extends Screen {
         if (this.commands != this.initialCommands) {
             server.getPlayerList().setAllowCommandsForAllPlayers(this.commands);
         }
-        if (this.wantedScope != this.initialScope) {
+        // Like the vanilla LAN screen, this only publishes. A published world keeps its mode.
+        if (this.wantedScope != this.initialScope && !server.isPublished()) {
             switch (this.wantedScope) {
                 case OFF -> {
-                    api.stopOnlineHosting();
-                    sendChatMessage(Component.translatable(SculkLink.getHostSession().isOpenToLan(server)
-                        ? "sculklink.hosting.stopped_lan_open"
-                        : "menu.multiplayerOptions.publish.stopped"));
                 }
                 case LAN -> {
-                    // Do this before online hosting stops. On failure, online hosting stays as it is.
-                    if (!SculkLink.getHostSession().keepOpenForLan(server)) {
-                        sendChatMessage(Component.translatable("commands.publish.failed"));
-                        break;
-                    }
-                    api.stopOnlineHosting();
                     int lanPort = this.port > 0 ? this.port : HttpUtil.getAvailablePort();
-                    boolean ok = server.isPublished() || server.publishServer(this.gameMode, this.commands, lanPort);
+                    boolean ok = server.publishServer(this.gameMode, this.commands, lanPort);
                     sendChatMessage(ok
                         ? Component.translatable(
                             "menu.multiplayerOptions.publish.started.lan",

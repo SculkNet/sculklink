@@ -13,13 +13,7 @@ import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.mixin.IntegratedServerAccessor;
 import net.sculknet.sculklink.mixin.ServerConnectionListenerAccessor;
 
-import java.net.Inet4Address;
-import java.net.Inet6Address;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.net.SocketException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -72,55 +66,6 @@ final class OnlineListener {
         if (!isOpening(server)) {
             handOver(server);
         }
-    }
-
-    /** Client thread only. On failure, closes the added listeners and keeps the restriction. */
-    synchronized boolean keepForLan(IntegratedServer server) {
-        // A closed listener needs a new publication, which hands the world over.
-        if (restricted != server || !server.isPublished()) {
-            return true;
-        }
-        List<ChannelFuture> before = listening(server);
-        boolean reachable = listenOnLan(server);
-        List<ChannelFuture> added = listening(server);
-        added.removeAll(before);
-        if (reachable) {
-            handOver(server);
-        } else {
-            closeChannels(server, added);
-        }
-        return reachable;
-    }
-
-    // A wildcard listener cannot share the port with the loopback one, and Windows cannot rebind a
-    // port that still has connections. So add one listener per address and keep the loopback one.
-    private static boolean listenOnLan(IntegratedServer server) {
-        List<InetAddress> addresses = new ArrayList<>();
-        try {
-            for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (network.isUp() && !network.isLoopback()) {
-                    addresses.addAll(Collections.list(network.getInetAddresses()));
-                }
-            }
-        } catch (SocketException e) {
-            SculkLink.LOGGER.warn("Could not list the network addresses: {}", e.getMessage());
-            return false;
-        }
-        // The LAN announcement uses IPv4, so an IPv6 listener alone does not count.
-        boolean reachable = false;
-        for (InetAddress address : addresses) {
-            // The LAN announcement uses IPv4, so link-local IPv6 has no use here.
-            if (address instanceof Inet6Address && address.isLinkLocalAddress()) {
-                continue;
-            }
-            try {
-                server.getConnection().startTcpServerListener(address, server.getPort());
-                reachable |= address instanceof Inet4Address;
-            } catch (Exception e) {
-                SculkLink.LOGGER.warn("Could not listen on a network address: {}", e.getMessage());
-            }
-        }
-        return reachable;
     }
 
     private synchronized void handOver(IntegratedServer server) {
