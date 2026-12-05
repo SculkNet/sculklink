@@ -142,10 +142,19 @@ Minecraft has one port for LAN and online hosting. SculkLink records who opened 
 - SculkLink closes a port that online hosting opened when hosting stops or fails. It disconnects the network connections that used it and marks the world as not published. Minecraft has no call for this, so SculkLink changes the server state through mixin accessors.
 - The login restriction stays after the port closes, until the world is published again.
 - A LAN publication that existed before online hosting stays open. This includes `/publish`.
-- If you set **Multiplayer** to **LAN** during online hosting, the port stays open for LAN.
+- If you set **Multiplayer** to **LAN** during online hosting, the port stays open and becomes reachable on the local network.
 - If you set **Multiplayer** to **OFF**, a LAN publication that you asked for stays open until you leave the world. The chat message says so.
 
-While only online hosting uses the port, SculkLink holds back the LAN announcement and starts it when you ask for LAN. The port still listens on all network interfaces, and the login check rejects the connections that the table above does not allow.
+A port that only online hosting uses listens on `127.0.0.1`, so other computers cannot connect to it. The game bridges use that address, and the login check remains as a second control. SculkLink also holds back the Minecraft LAN announcement.
+
+When you ask for LAN while such a port is open:
+
+- SculkLink keeps the `127.0.0.1` listener and adds a listener on the same port for each other address of the active network interfaces. Connected players stay connected.
+- Then the LAN announcement starts.
+- An address that appears later, for example from a VPN, has no listener. To include it, leave the world and open it to LAN again.
+- If no IPv4 address can be opened, the chat shows an error, online hosting continues, and the world stays closed to LAN.
+
+Minecraft cannot close a LAN publication, and SculkLink does not add this. After you ask for LAN, the world stays reachable on the local network until you leave it, even if you set **Multiplayer** to **Online** again. A LAN publication that Minecraft opened itself listens on all network interfaces.
 
 ## Local Bridges
 

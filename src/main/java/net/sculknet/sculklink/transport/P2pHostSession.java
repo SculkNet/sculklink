@@ -349,12 +349,13 @@ public final class P2pHostSession {
     }
 
     /** Client thread only. */
-    public boolean holdsLanAnnouncement(IntegratedServer server) {
+    public boolean isPublishingForOnlineOnly(IntegratedServer server) {
         return onlineListener.isOpening(server);
     }
 
-    public void keepOpenForLan(IntegratedServer server) {
-        onlineListener.keepForLan(server);
+    /** Client thread only. Returns false when the local network cannot reach the port. */
+    public boolean keepOpenForLan(IntegratedServer server) {
+        return onlineListener.keepForLan(server);
     }
 
     public boolean isOpenToLan(IntegratedServer server) {

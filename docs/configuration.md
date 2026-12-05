@@ -30,9 +30,7 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
 | `signalRelayUrl` | `string` | `"https://sculklink-relay.salad-4fe.workers.dev"` | Base URL of the signaling relay and optional TURN credential service. |
 | `stunServers` | `string[]` | Cloudflare STUN | STUN server URIs that WebRTC uses for NAT traversal. |
 
-Earlier versions used a Google and a Cloudflare STUN server by default. SculkLink replaces a saved `stunServers` list that exactly matches that old default. It keeps a list that you changed.
-
-SculkLink ignores unknown keys, such as `enableUpnp` from an earlier version. It does not open ports on your router.
+SculkLink replaces a `stunServers` list that still holds the old Google and Cloudflare default. It does not open router ports and ignores the old `enableUpnp` key.
 
 ## Using a Custom Signaling Relay
 

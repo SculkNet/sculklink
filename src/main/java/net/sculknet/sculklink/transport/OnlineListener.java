@@ -13,14 +13,18 @@ import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.mixin.IntegratedServerAccessor;
 import net.sculknet.sculklink.mixin.ServerConnectionListenerAccessor;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** The login restriction outlasts the listener, so a connection still in login cannot get in. */
 final class OnlineListener {
     private volatile IntegratedServer restricted;
     private volatile boolean opening;
-    // Guarded by this object.
     private List<ChannelFuture> channels = List.of();
 
     /** Client thread only. */
@@ -60,12 +64,57 @@ final class OnlineListener {
 
     void onPublished(IntegratedServer server) {
         if (!opening) {
-            keepForLan(server);
+            handOver(server);
         }
     }
 
-    /** Client thread only. Also starts the LAN announcement that was held back. */
-    synchronized void keepForLan(IntegratedServer server) {
+    /** Client thread only. Returns false, and keeps the restriction, when the LAN cannot reach it. */
+    synchronized boolean keepForLan(IntegratedServer server) {
+        // A closed listener needs a new publication, which hands the world over.
+        if (restricted != server || !server.isPublished()) {
+            return true;
+        }
+        List<ChannelFuture> before = listening(server);
+        boolean reachable = listenOnLan(server);
+        List<ChannelFuture> added = listening(server);
+        added.removeAll(before);
+        List<ChannelFuture> owned = new ArrayList<>(channels);
+        owned.addAll(added);
+        channels = owned;
+        if (reachable) {
+            handOver(server);
+        }
+        return reachable;
+    }
+
+    // A wildcard listener cannot share the port with the loopback one, and Windows cannot rebind a
+    // port that still has connections. So add one listener per address and keep the loopback one.
+    private static boolean listenOnLan(IntegratedServer server) {
+        List<InetAddress> addresses = new ArrayList<>();
+        try {
+            for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (network.isUp() && !network.isLoopback()) {
+                    addresses.addAll(Collections.list(network.getInetAddresses()));
+                }
+            }
+        } catch (SocketException e) {
+            SculkLink.LOGGER.warn("Could not list the network addresses: {}", e.getMessage());
+            return false;
+        }
+        // The LAN announcement uses IPv4, so an IPv6 listener alone does not count.
+        boolean reachable = false;
+        for (InetAddress address : addresses) {
+            try {
+                server.getConnection().startTcpServerListener(address, server.getPort());
+                reachable |= address instanceof Inet4Address;
+            } catch (Exception e) {
+                SculkLink.LOGGER.warn("Could not listen on a network address: {}", e.getMessage());
+            }
+        }
+        return reachable;
+    }
+
+    private synchronized void handOver(IntegratedServer server) {
         if (restricted == server) {
             restricted = null;
             channels = List.of();

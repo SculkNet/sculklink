@@ -200,8 +200,11 @@ public final class HostWorldScreen extends Screen {
                         : "menu.multiplayerOptions.publish.stopped"));
                 }
                 case LAN -> {
-                    // Keep the listener for LAN first, or stopping online hosting closes it.
-                    SculkLink.getHostSession().keepOpenForLan(server);
+                    // Do this before online hosting stops. On failure, online hosting stays as it is.
+                    if (!SculkLink.getHostSession().keepOpenForLan(server)) {
+                        sendChatMessage(Component.translatable("commands.publish.failed"));
+                        break;
+                    }
                     api.stopOnlineHosting();
                     int lanPort = this.port > 0 ? this.port : HttpUtil.getAvailablePort();
                     boolean ok = server.isPublished() || server.publishServer(this.gameMode, this.commands, lanPort);
