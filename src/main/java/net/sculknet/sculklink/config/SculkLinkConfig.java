@@ -20,7 +20,6 @@ public final class SculkLinkConfig {
     private static final String DEFAULT_STUN_SERVER = "stun:stun.cloudflare.com:3478";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
-    public boolean enableUpnp = false;
     public boolean sharePresence = true;
     public boolean preferDirectP2p = true;
     public boolean enableUdpBridge = true;

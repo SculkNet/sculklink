@@ -14,7 +14,6 @@ import net.sculknet.sculklink.network.P2pClientConnector;
 import net.sculknet.sculklink.network.HostDiscoveryService;
 import net.sculknet.sculklink.signaling.SignalingClient;
 import net.sculknet.sculklink.transport.P2pHostSession;
-import net.sculknet.sculklink.transport.UpnpPortMapper;
 import net.sculknet.sculklink.transport.WebRtcPeerManager;
 import net.sculknet.sculklink.ui.FriendsScreen;
 import org.lwjgl.glfw.GLFW;
@@ -44,7 +43,6 @@ public final class SculkLink {
     private static FriendsApiClient friendsApiClient;
     private static SignalingClient signalingClient;
     private static FriendsManager friendsManager;
-    private static UpnpPortMapper upnpPortMapper;
     private static WebRtcPeerManager webRtcPeerManager;
     private static P2pHostSession hostSession;
     private static FriendsAccessPolicy friendsAccessPolicy;
@@ -82,11 +80,10 @@ public final class SculkLink {
             SculkLink::currentProfileId
         );
         friendsManager = new FriendsManager(friendsApiClient, signalingClient);
-        upnpPortMapper = new UpnpPortMapper();
         webRtcPeerManager = new WebRtcPeerManager(httpClient, resolvedConfigDir);
         webRtcPeerManager.preloadAsync();
         friendsAccessPolicy = new FriendsAccessPolicy(friendsManager);
-        hostSession = new P2pHostSession(signalingClient, upnpPortMapper, webRtcPeerManager);
+        hostSession = new P2pHostSession(signalingClient, webRtcPeerManager);
         hostSession.addSessionListener(new P2pHostSession.HostSessionListener() {
             @Override
             public void onHostReady(AccessPolicy policy, Consumer<Collection<UUID>> announcer) {

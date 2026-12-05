@@ -54,16 +54,25 @@ final class OnlineListener {
         }
     }
 
+    boolean isOpening(IntegratedServer server) {
+        return opening && restricted == server;
+    }
+
     void onPublished(IntegratedServer server) {
         if (!opening) {
             keepForLan(server);
         }
     }
 
+    /** Client thread only. Also starts the LAN announcement that was held back. */
     synchronized void keepForLan(IntegratedServer server) {
         if (restricted == server) {
             restricted = null;
             channels = List.of();
+            LanServerPinger pinger = ((IntegratedServerAccessor) server).sculklink$getLanPinger();
+            if (pinger != null && pinger.getState() == Thread.State.NEW) {
+                pinger.start();
+            }
         }
     }
 
