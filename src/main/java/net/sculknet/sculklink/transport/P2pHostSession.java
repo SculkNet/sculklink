@@ -60,12 +60,13 @@ public final class P2pHostSession {
     private static final long OFFER_TIMEOUT_SECONDS = 30;
     private static final long CONNECT_TIMEOUT_SECONDS = 60;
     private static final long DRAIN_SECONDS = 1;
+    private static final long UPNP_RENEW_SECONDS = UpnpPortMapper.LEASE_SECONDS / 2;
     private static final String GAME_CLOSED = "the game connection closed";
 
     private final SignalingClient signalingClient;
     private final UpnpPortMapper upnpPortMapper;
     private final WebRtcPeerManager webRtcPeerManager;
-    private final ExecutorService upnpExecutor = Executors.newSingleThreadExecutor(r -> {
+    private final ScheduledExecutorService upnpExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "SculkLink-UPnP");
         t.setDaemon(true);
         return t;
@@ -233,6 +234,16 @@ public final class P2pHostSession {
         });
 
         if (SculkLink.getConfig().enableUpnp) {
+            startUpnp(session);
+        }
+    }
+
+    // Session end takes the same lock, so it cannot run between the check and the schedule.
+    private void startUpnp(ActiveSession session) {
+        synchronized (lock) {
+            if (active != session) {
+                return;
+            }
             upnpExecutor.execute(() -> {
                 if (active != session) {
                     return;
@@ -242,6 +253,11 @@ public final class P2pHostSession {
                     upnpPortMapper.unmapActive();
                 }
             });
+            session.upnpRenewal = upnpExecutor.scheduleWithFixedDelay(() -> {
+                if (active == session) {
+                    upnpPortMapper.renewActive();
+                }
+            }, UPNP_RENEW_SECONDS, UPNP_RENEW_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -349,6 +365,9 @@ public final class P2pHostSession {
                     ? startFailure
                     : new SculkLinkException(SculkLinkException.Reason.STOPPED, "The world closed");
                 ClientThread.post(() -> session.startResult.completeExceptionally(failure));
+            }
+            if (session.upnpRenewal != null) {
+                session.upnpRenewal.cancel(false);
             }
             upnpExecutor.execute(upnpPortMapper::unmapActive);
             runOnEventThread(() -> notifySessionListeners(false, session));
@@ -938,6 +957,7 @@ public final class P2pHostSession {
         final CompletableFuture<HostStatus> startResult;
         boolean startSettled;
         // Guarded by the host lock.
+        ScheduledFuture<?> upnpRenewal;
         final Map<PeerKey, HostPeer> peers = new HashMap<>();
         final LinkedHashSet<String> usedSids = new LinkedHashSet<>();
         volatile boolean ready;

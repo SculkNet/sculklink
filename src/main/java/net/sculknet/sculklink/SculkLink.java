@@ -82,7 +82,7 @@ public final class SculkLink {
             SculkLink::currentProfileId
         );
         friendsManager = new FriendsManager(friendsApiClient, signalingClient);
-        upnpPortMapper = new UpnpPortMapper(httpClient);
+        upnpPortMapper = new UpnpPortMapper();
         webRtcPeerManager = new WebRtcPeerManager(httpClient, resolvedConfigDir);
         webRtcPeerManager.preloadAsync();
         friendsAccessPolicy = new FriendsAccessPolicy(friendsManager);
