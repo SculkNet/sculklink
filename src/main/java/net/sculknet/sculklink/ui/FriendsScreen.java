@@ -4,6 +4,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PopupScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.sculknet.sculklink.api.JoinAttempt;
+import net.sculknet.sculklink.api.SculkLinkException;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -248,20 +253,32 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
         actionInFlight = true;
         listPanel.setButtonsEnabled(false);
         setStatus(Component.translatable("sculklink.ui.friends.connecting", friend.name()), 0x55FFFF);
-        SculkLink.getClientConnector().joinFriend(friend.profileId(), friend.name(), this)
-            .whenComplete((msg, err) -> Minecraft.getInstance().execute(() -> {
-                actionInFlight = false;
-                listPanel.setButtonsEnabled(true);
-                if (err != null) {
-                    Throwable cause = err instanceof java.util.concurrent.CompletionException && err.getCause() != null ? err.getCause() : err;
-                    String reason = cause instanceof java.util.concurrent.TimeoutException
-                        ? "Connection timed out"
-                        : (cause.getMessage() != null && !cause.getMessage().isBlank() ? cause.getMessage() : cause.getClass().getSimpleName());
-                    setStatus(Component.translatable("sculklink.ui.friends.join_failed", reason), 0xFF5555);
-                } else {
-                    setStatus(Component.literal(msg), 0x55FF55);
-                }
-            }));
+        JoinAttempt attempt = SculkLink.getClientConnector().prepareJoin(friend.profileId());
+        attempt.ready().whenComplete((address, err) -> {
+            actionInFlight = false;
+            listPanel.setButtonsEnabled(true);
+            if (err != null) {
+                setStatus(Component.translatable("sculklink.ui.friends.join_failed", describeJoinError(err)), 0xFF5555);
+                return;
+            }
+            if (attempt.state() != JoinAttempt.State.READY) {
+                return;
+            }
+            setStatus(Component.literal("Connected via P2P"), 0x55FF55);
+            String host = address.getHostString();
+            int port = address.getPort();
+            ServerData serverData = new ServerData(friend.name() + "'s World", host + ":" + port, ServerData.Type.OTHER);
+            ConnectScreen.startConnecting(this, Minecraft.getInstance(), new ServerAddress(host, port), serverData, false, null);
+        });
+    }
+
+    private static String describeJoinError(Throwable err) {
+        Throwable cause = err instanceof java.util.concurrent.CompletionException && err.getCause() != null ? err.getCause() : err;
+        if (cause instanceof SculkLinkException e && e.reason() == SculkLinkException.Reason.TIMEOUT) {
+            return "Connection timed out";
+        }
+        String message = cause.getMessage();
+        return message != null && !message.isBlank() ? message : cause.getClass().getSimpleName();
     }
 
     @Override

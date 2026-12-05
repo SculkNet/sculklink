@@ -14,6 +14,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class LocalTcpBridge implements AutoCloseable {
     private static final int CHUNK_SIZE = 16 * 1024;
@@ -21,6 +22,7 @@ public final class LocalTcpBridge implements AutoCloseable {
 
     private final RTCDataChannel channel;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicReference<Runnable> closeListener = new AtomicReference<>();
     private volatile ServerSocket serverSocket;
     private volatile Socket tcpSocket;
     private volatile OutputStream tcpOut;
@@ -64,15 +66,34 @@ public final class LocalTcpBridge implements AutoCloseable {
         bridge.serverSocket = listener;
         bridge.registerChannelObserver();
         Thread acceptThread = new Thread(() -> {
+            Socket accepted = null;
             try {
-                Socket accepted = listener.accept();
+                accepted = listener.accept();
+                if (bridge.closed.get()) {
+                    accepted.close();
+                    return;
+                }
                 accepted.setTcpNoDelay(true);
                 SculkLink.LOGGER.debug("Local TCP bridge accepted connection on 127.0.0.1:{}", listener.getLocalPort());
                 bridge.startSocket(accepted);
+                // close() can run before startSocket stores the socket.
+                if (bridge.closed.get()) {
+                    accepted.close();
+                }
             } catch (IOException e) {
-                if (!bridge.closed.get()) {
+                boolean alreadyClosed = bridge.closed.get();
+                if (accepted != null) {
+                    try {
+                        accepted.close();
+                    } catch (IOException closeError) {
+                        SculkLink.LOGGER.debug("Error closing accepted bridge socket: {}", closeError.getMessage());
+                    }
+                }
+                if (!alreadyClosed) {
                     SculkLink.LOGGER.debug("Local bridge accept ended: {}", e.getMessage());
                 }
+                // Close on any failure, so a READY attempt cannot keep a dead bridge.
+                bridge.close();
             }
         }, "SculkLink-BridgeAccept");
         acceptThread.setDaemon(true);
@@ -83,6 +104,24 @@ public final class LocalTcpBridge implements AutoCloseable {
     public int getLocalPort() {
         ServerSocket ss = serverSocket;
         return ss != null ? ss.getLocalPort() : -1;
+    }
+
+    public void setCloseListener(Runnable listener) {
+        closeListener.set(listener);
+        if (closed.get()) {
+            runCloseListener();
+        }
+    }
+
+    private void runCloseListener() {
+        Runnable listener = closeListener.getAndSet(null);
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                SculkLink.LOGGER.debug("Bridge close listener failed: {}", e.getMessage());
+            }
+        }
     }
 
     private void startSocket(Socket socket) throws IOException {
@@ -191,5 +230,6 @@ public final class LocalTcpBridge implements AutoCloseable {
         } catch (RuntimeException e) {
             SculkLink.LOGGER.debug("Error closing bridge WebRTC channel: {}", e.getMessage());
         }
+        runCloseListener();
     }
 }

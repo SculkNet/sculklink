@@ -103,7 +103,7 @@ public final class SculkLink {
             }
         });
         clientConnector = new P2pClientConnector(signalingClient, webRtcPeerManager);
-        ApiAccess.install(new SculkLinkApiImpl(hostSession));
+        ApiAccess.install(new SculkLinkApiImpl(hostSession, clientConnector));
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -141,7 +141,7 @@ public final class SculkLink {
         });
         runQuietly("client bridge", () -> {
             if (clientConnector != null) {
-                clientConnector.disconnectActiveBridge();
+                clientConnector.close();
             }
         });
         closeQuietly("WebRTC manager", webRtcPeerManager);

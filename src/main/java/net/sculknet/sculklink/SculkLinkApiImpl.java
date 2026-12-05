@@ -9,6 +9,7 @@ import net.sculknet.sculklink.api.JoinAttempt;
 import net.sculknet.sculklink.api.Registration;
 import net.sculknet.sculklink.api.SculkLinkApi;
 import net.sculknet.sculklink.transport.P2pHostSession;
+import net.sculknet.sculklink.network.P2pClientConnector;
 
 import java.util.Collection;
 import java.util.Objects;
@@ -18,9 +19,11 @@ import java.util.function.Consumer;
 
 final class SculkLinkApiImpl implements SculkLinkApi {
     private final P2pHostSession hostSession;
+    private final P2pClientConnector clientConnector;
 
-    SculkLinkApiImpl(P2pHostSession hostSession) {
+    SculkLinkApiImpl(P2pHostSession hostSession, P2pClientConnector clientConnector) {
         this.hostSession = hostSession;
+        this.clientConnector = clientConnector;
     }
 
     @Override
@@ -58,7 +61,7 @@ final class SculkLinkApiImpl implements SculkLinkApi {
     @Override
     public JoinAttempt prepareJoin(UUID hostProfileId) {
         Objects.requireNonNull(hostProfileId, "hostProfileId");
-        throw new UnsupportedOperationException("Join attempts are not available in this build");
+        return clientConnector.prepareJoin(hostProfileId);
     }
 
     @Override
