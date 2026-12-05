@@ -20,6 +20,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.HttpUtil;
 import net.minecraft.world.level.GameType;
 import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.api.HostGameMode;
+import net.sculknet.sculklink.api.HostOptions;
 import net.sculknet.sculklink.transport.P2pHostSession;
 import net.sculknet.sculklink.transport.P2pHostSession.MultiplayerScope;
 
@@ -187,13 +189,21 @@ public final class HostWorldScreen extends Screen {
                         : Component.translatable("commands.publish.failed"));
                 }
                 case ONLINE -> {
-                    boolean ok = session.startHosting(this.gameMode, this.commands, this.port, SculkLink.getConfig().enableUpnp);
-                    sendChatMessage(ok
-                        ? Component.translatable(
+                    HostOptions options = HostOptions.defaults()
+                        .withGameMode(toHostGameMode(this.gameMode))
+                        .withAllowCommands(this.commands)
+                        .withPort(this.port >= PORT_LOWER_BOUND && this.port <= PORT_HIGHER_BOUND ? this.port : 0);
+                    session.startHosting(options, SculkLink.getFriendsAccessPolicy()).whenComplete((status, err) -> {
+                        if (err != null) {
+                            SculkLink.LOGGER.warn("Could not start SculkLink hosting: {}", err.getMessage());
+                            sendChatMessage(Component.translatable("commands.publish.failed"));
+                            return;
+                        }
+                        sendChatMessage(Component.translatable(
                             "menu.multiplayerOptions.publish.started.online",
-                            ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort()))
-                        )
-                        : Component.translatable("commands.publish.failed"));
+                            ComponentUtils.copyOnClickText(String.valueOf(status.port()))
+                        ));
+                    });
                 }
             }
         }
@@ -207,6 +217,15 @@ public final class HostWorldScreen extends Screen {
             this.minecraft.getNarrator().sayNow(message);
             this.minecraft.updateTitle();
         }
+    }
+
+    private static HostGameMode toHostGameMode(GameType gameType) {
+        return switch (gameType) {
+            case SURVIVAL -> HostGameMode.SURVIVAL;
+            case CREATIVE -> HostGameMode.CREATIVE;
+            case ADVENTURE -> HostGameMode.ADVENTURE;
+            case SPECTATOR -> HostGameMode.SPECTATOR;
+        };
     }
 
     private void updateApplyChangesState() {

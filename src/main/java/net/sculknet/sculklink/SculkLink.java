@@ -3,10 +3,12 @@ package net.sculknet.sculklink;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.sculknet.sculklink.api.AccessPolicy;
 import net.sculknet.sculklink.config.SculkLinkConfig;
 import net.sculknet.sculklink.mojang.DiscoveryClient;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
+import net.sculknet.sculklink.mojang.FriendsAccessPolicy;
 import net.sculknet.sculklink.mojang.FriendsManager;
 import net.sculknet.sculklink.network.P2pClientConnector;
 import net.sculknet.sculklink.signaling.SignalingClient;
@@ -22,6 +24,7 @@ import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public final class SculkLink {
     public static final String MOD_ID = "sculklink";
@@ -42,6 +45,7 @@ public final class SculkLink {
     private static UpnpPortMapper upnpPortMapper;
     private static WebRtcPeerManager webRtcPeerManager;
     private static P2pHostSession hostSession;
+    private static FriendsAccessPolicy friendsAccessPolicy;
     private static P2pClientConnector clientConnector;
 
     private static boolean initialized;
@@ -78,8 +82,28 @@ public final class SculkLink {
         upnpPortMapper = new UpnpPortMapper(httpClient);
         webRtcPeerManager = new WebRtcPeerManager(httpClient, resolvedConfigDir);
         webRtcPeerManager.preloadAsync();
-        hostSession = new P2pHostSession(friendsManager, signalingClient, upnpPortMapper, webRtcPeerManager);
+        friendsAccessPolicy = new FriendsAccessPolicy(friendsManager);
+        hostSession = new P2pHostSession(signalingClient, upnpPortMapper, webRtcPeerManager);
+        hostSession.addSessionListener(new P2pHostSession.HostSessionListener() {
+            @Override
+            public void onHostReady(AccessPolicy policy, Consumer<UUID> announcer) {
+                friendsManager.forEachAnnouncementTarget(policy, announcer);
+                friendsManager.setLocalStatus(policy == friendsAccessPolicy
+                    ? PresenceStatus.PLAYING_HOSTED_SERVER
+                    : PresenceStatus.PLAYING_OFFLINE);
+            }
+
+            @Override
+            public void onHostStopped(AccessPolicy policy) {
+                friendsManager.broadcastHostOffline(policy);
+                Minecraft mc = Minecraft.getInstance();
+                friendsManager.setLocalStatus(mc != null && mc.getSingleplayerServer() != null
+                    ? PresenceStatus.PLAYING_OFFLINE
+                    : PresenceStatus.ONLINE);
+            }
+        });
         clientConnector = new P2pClientConnector(signalingClient, webRtcPeerManager);
+        ApiAccess.install(new SculkLinkApiImpl(hostSession));
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -97,9 +121,7 @@ public final class SculkLink {
             }
         }
 
-        if (hostSession.isHosting() && mc.getSingleplayerServer() == null) {
-            hostSession.stopHosting();
-        }
+        hostSession.tick(mc);
 
         if (++presenceTickCounter >= 40) {
             presenceTickCounter = 0;
@@ -114,7 +136,7 @@ public final class SculkLink {
         LOGGER.info("Shutting down SculkLink");
         runQuietly("host session", () -> {
             if (hostSession != null) {
-                hostSession.stopHosting();
+                hostSession.close();
             }
         });
         runQuietly("client bridge", () -> {
@@ -147,7 +169,7 @@ public final class SculkLink {
     }
 
     private static PresenceStatus computeLocalPresence(Minecraft mc) {
-        if (hostSession != null && hostSession.isHosting()) {
+        if (hostSession != null && hostSession.isHosting() && hostSession.activePolicy() == friendsAccessPolicy) {
             return PresenceStatus.PLAYING_HOSTED_SERVER;
         }
         if (mc.getSingleplayerServer() != null) {
@@ -183,6 +205,10 @@ public final class SculkLink {
 
     public static P2pHostSession getHostSession() {
         return hostSession;
+    }
+
+    public static FriendsAccessPolicy getFriendsAccessPolicy() {
+        return friendsAccessPolicy;
     }
 
     public static P2pClientConnector getClientConnector() {

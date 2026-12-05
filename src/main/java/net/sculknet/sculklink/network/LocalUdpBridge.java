@@ -45,6 +45,19 @@ public final class LocalUdpBridge implements AutoCloseable {
         return bridge;
     }
 
+    /** Does not forward until {@link #startForwarding()} is called. */
+    public static LocalUdpBridge prepareForLocalServer(RTCDataChannel channel, int localServerPort) throws IOException {
+        InetAddress loopback = ipv4Loopback();
+        DatagramSocket sock = new DatagramSocket(0, loopback);
+        return new LocalUdpBridge(channel, sock, loopback, localServerPort);
+    }
+
+    public void startForwarding() {
+        if (!closed.get()) {
+            start();
+        }
+    }
+
     /**
      * Client side: binds 127.0.0.1:localListenPort so local mods (e.g. Simple Voice Chat)
      * can send UDP datagrams to 127.0.0.1:localListenPort and receive replies over WebRTC.

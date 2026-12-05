@@ -1,6 +1,8 @@
 package net.sculknet.sculklink.mojang;
 
 import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.api.AccessDecision;
+import net.sculknet.sculklink.api.AccessPolicy;
 import net.sculknet.sculklink.mojang.FriendModels.ActionResult;
 import net.sculknet.sculklink.mojang.FriendModels.FriendData;
 import net.sculknet.sculklink.mojang.FriendModels.FriendDto;
@@ -14,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -162,12 +165,29 @@ public final class FriendsManager implements AutoCloseable {
         return presenceMap.get(profileId);
     }
 
-    public void broadcastHostState(boolean online) {
-        P2pSignalMessage msg = online ? P2pSignalMessage.hostOnline() : P2pSignalMessage.hostOffline();
+    public void forEachAnnouncementTarget(AccessPolicy policy, Consumer<UUID> sender) {
+        if (policy == null) {
+            return;
+        }
         for (PresenceStatusDto dto : presenceMap.values()) {
-            if (dto.profileId() != null && dto.status() != PresenceStatus.OFFLINE && isFriend(dto.profileId())) {
-                signalingClient.sendClientMessage(dto.profileId(), msg);
+            UUID profileId = dto.profileId();
+            if (profileId != null && dto.status() != PresenceStatus.OFFLINE && isFriend(profileId) && policyAllows(policy, profileId)) {
+                sender.accept(profileId);
             }
+        }
+    }
+
+    public void broadcastHostOffline(AccessPolicy policy) {
+        forEachAnnouncementTarget(policy, profileId -> signalingClient.sendClientMessage(profileId, P2pSignalMessage.hostOffline()));
+    }
+
+    private static boolean policyAllows(AccessPolicy policy, UUID profileId) {
+        try {
+            AccessDecision decision = policy.check(profileId);
+            return decision != null && decision.isAllowed();
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.warn("Access policy failed for {}; skipping host announcement", profileId, e);
+            return false;
         }
     }
 

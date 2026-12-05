@@ -42,6 +42,22 @@ public final class LocalTcpBridge implements AutoCloseable {
         return bridge;
     }
 
+    public static LocalTcpBridge prepareForLocalServer(RTCDataChannel channel, int lanPort) throws IOException {
+        LocalTcpBridge bridge = new LocalTcpBridge(channel);
+        Socket socket = new Socket(ipv4Loopback(), lanPort);
+        socket.setTcpNoDelay(true);
+        bridge.tcpSocket = socket;
+        return bridge;
+    }
+
+    public void startForwarding() throws IOException {
+        Socket socket = tcpSocket;
+        if (closed.get() || socket == null) {
+            return;
+        }
+        startSocket(socket);
+    }
+
     public static LocalTcpBridge listenForLocalClient(RTCDataChannel channel) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
         ServerSocket listener = new ServerSocket(0, 4, ipv4Loopback());
