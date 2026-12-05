@@ -11,8 +11,8 @@ public interface JoinAttempt extends AutoCloseable {
 
     /**
      * Completes with a loopback address when the tunnel is ready. Minecraft login has not happened
-     * yet: connect Minecraft to the address. Fails with {@link SculkLinkException} when the attempt
-     * ends first. Use {@link #close()} to cancel the attempt.
+     * yet: connect Minecraft to the address. It accepts one connection within 30 seconds, or the
+     * attempt ends.
      */
     CompletionStage<InetSocketAddress> ready();
 

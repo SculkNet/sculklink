@@ -10,9 +10,13 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.PortUnreachableException;
+import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/** The host socket is connected to the server. The guest side serves only the first local source. */
 public final class LocalUdpBridge implements AutoCloseable {
     private static final int MAX_DATAGRAM_BYTES = 4096;
 
@@ -20,7 +24,7 @@ public final class LocalUdpBridge implements AutoCloseable {
     private final DatagramSocket socket;
     private final InetAddress loopback;
     private final int fixedTargetPort;
-    private volatile int dynamicTargetPort = -1;
+    private volatile SocketAddress pinnedSource;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private LocalUdpBridge(PeerChannel channel, DatagramSocket socket, InetAddress loopback, int fixedTargetPort) {
@@ -34,21 +38,15 @@ public final class LocalUdpBridge implements AutoCloseable {
         return InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
     }
 
-    /**
-     * Host side: forwards datagrams between the WebRTC channel and 127.0.0.1:localServerPort.
-     */
-    public static LocalUdpBridge attachToLocalServer(PeerChannel channel, int localServerPort) throws IOException {
-        InetAddress loopback = ipv4Loopback();
-        DatagramSocket sock = new DatagramSocket(0, loopback);
-        LocalUdpBridge bridge = new LocalUdpBridge(channel, sock, loopback, localServerPort);
-        bridge.start();
-        return bridge;
-    }
-
-    /** Does not forward until {@link #startForwarding()} is called. */
     public static LocalUdpBridge prepareForLocalServer(PeerChannel channel, int localServerPort) throws IOException {
         InetAddress loopback = ipv4Loopback();
         DatagramSocket sock = new DatagramSocket(0, loopback);
+        try {
+            sock.connect(loopback, localServerPort);
+        } catch (RuntimeException e) {
+            sock.close();
+            throw new IOException("Could not connect the local UDP socket", e);
+        }
         return new LocalUdpBridge(channel, sock, loopback, localServerPort);
     }
 
@@ -89,8 +87,8 @@ public final class LocalUdpBridge implements AutoCloseable {
                 if (closed.get()) {
                     return;
                 }
-                int targetPort = fixedTargetPort > 0 ? fixedTargetPort : dynamicTargetPort;
-                if (targetPort <= 0) {
+                SocketAddress target = fixedTargetPort > 0 ? new InetSocketAddress(loopback, fixedTargetPort) : pinnedSource;
+                if (target == null) {
                     return;
                 }
                 try {
@@ -101,7 +99,7 @@ public final class LocalUdpBridge implements AutoCloseable {
                     }
                     byte[] bytes = new byte[len];
                     data.get(bytes);
-                    DatagramPacket packet = new DatagramPacket(bytes, len, loopback, targetPort);
+                    DatagramPacket packet = new DatagramPacket(bytes, len, target);
                     socket.send(packet);
                 } catch (IOException e) {
                     if (!closed.get()) {
@@ -121,12 +119,22 @@ public final class LocalUdpBridge implements AutoCloseable {
         DatagramPacket packet = new DatagramPacket(buf, buf.length);
         try {
             while (!closed.get()) {
-                socket.receive(packet);
+                packet.setLength(buf.length);
+                try {
+                    socket.receive(packet);
+                } catch (PortUnreachableException e) {
+                    // Nothing listens on the server port yet. A later datagram can still work.
+                    continue;
+                }
                 if (closed.get()) {
                     break;
                 }
                 if (fixedTargetPort < 0) {
-                    dynamicTargetPort = packet.getPort();
+                    if (pinnedSource == null) {
+                        pinnedSource = packet.getSocketAddress();
+                    } else if (!pinnedSource.equals(packet.getSocketAddress())) {
+                        continue;
+                    }
                 }
                 if (channel.state() != RTCDataChannelState.OPEN) {
                     continue;

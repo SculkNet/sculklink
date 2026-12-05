@@ -114,7 +114,7 @@ attempt.ready().whenComplete((address, error) -> {
 });
 ```
 
-`ready()` completes when the tunnel is ready, before Minecraft login. Connect Minecraft to the loopback address. The tunnel stays open while that connection uses it and closes when it ends. Close the attempt when you no longer need it: this cancels a pending attempt, or disconnects a Minecraft connection that uses the tunnel.
+`ready()` completes when the tunnel is open, before Minecraft login. Connect Minecraft to the returned loopback address within 30 seconds. It accepts one connection, and the tunnel closes when that connection ends. Closing the attempt cancels it or disconnects the connection.
 
 ## Find Hosts (Experimental)
 
