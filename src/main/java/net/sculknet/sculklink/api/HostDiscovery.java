@@ -8,19 +8,16 @@ import java.util.concurrent.CompletionStage;
 @Experimental
 public interface HostDiscovery extends AutoCloseable {
     /**
-     * Completes when the initial queries are sent, even if the discovery was closed right after the
-     * send. Fails with NOT_SIGNED_IN, AUTH_FAILED, SIGNALING_UNAVAILABLE, CANCELLED, or SHUTDOWN, and
-     * the discovery is then closed.
+     * Completes when the queries are sent and results can arrive, even if the discovery was closed
+     * right after the send. Fails with NOT_SIGNED_IN, AUTH_FAILED, SIGNALING_UNAVAILABLE, CANCELLED,
+     * or SHUTDOWN, and the discovery is then closed.
      */
     CompletionStage<Void> ready();
 
     /** Returns the queried profiles. */
     Set<UUID> queriedProfiles();
 
-    /**
-     * Returns the profiles last known to host. The set is unmodifiable and can be stale, because a
-     * host might not announce that it stopped. Start a new discovery to refresh it.
-     */
+    /** Returns the profiles last known to host. A state is reused for 45 seconds and can be stale. */
     Set<UUID> onlineHosts();
 
     /** Returns true until the discovery is closed or {@link #ready()} fails. */

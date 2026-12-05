@@ -13,8 +13,10 @@ import net.sculknet.sculklink.signaling.PeerMessage;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -23,12 +25,18 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public final class HostDiscoveryService implements AutoCloseable {
+    private static final long CACHE_NANOS = TimeUnit.SECONDS.toNanos(45);
     private final SignalingClient signalingClient;
     private final Set<Handle> openHandles = ConcurrentHashMap.newKeySet();
     private final Object lock = new Object();
     private boolean shutdown;
+    // cache, recentQueries, and cacheOwner are guarded by lock.
+    private final Map<UUID, CachedState> cache = new HashMap<>();
+    private final Map<String, Long> recentQueries = new HashMap<>();
+    private UUID cacheOwner;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "SculkLink-Discovery");
         t.setDaemon(true);
@@ -57,6 +65,11 @@ public final class HostDiscoveryService implements AutoCloseable {
         Handle handle = new Handle(Set.copyOf(queried), listener);
         boolean rejected;
         synchronized (lock) {
+            if (!Objects.equals(cacheOwner, localProfileId)) {
+                cacheOwner = localProfileId;
+                cache.clear();
+                recentQueries.clear();
+            }
             rejected = shutdown;
             if (!rejected) {
                 openHandles.add(handle);
@@ -83,18 +96,74 @@ public final class HostDiscoveryService implements AutoCloseable {
     }
 
     private void onPeerSignal(UUID fromProfileId, PeerMessage message) {
-        if (message instanceof PeerMessage.HostOnline online) {
-            for (Handle handle : openHandles) {
-                // A null query ID is an announcement, which every discovery gets.
-                if (online.qid() == null || online.qid().equals(handle.queryId)) {
-                    handle.onHostSignal(fromProfileId, true);
-                }
-            }
+        boolean online;
+        String qid = null;
+        if (message instanceof PeerMessage.HostOnline hostOnline) {
+            online = true;
+            qid = hostOnline.qid();
         } else if (message instanceof PeerMessage.HostOffline) {
+            online = false;
+        } else {
+            return;
+        }
+        // One lock for cache and dispatch, so a new discovery cannot miss a change.
+        synchronized (lock) {
+            long now = System.nanoTime();
+            if (qid != null && !isKnownQuery(qid, now)) {
+                return;
+            }
+            if (cache.containsKey(fromProfileId)
+                || openHandles.stream().anyMatch(handle -> handle.queried.contains(fromProfileId))) {
+                cache.put(fromProfileId, new CachedState(online, now));
+            }
             for (Handle handle : openHandles) {
-                handle.onHostSignal(fromProfileId, false);
+                handle.onHostSignal(fromProfileId, online);
             }
         }
+    }
+
+    // Call while holding lock.
+    private boolean isKnownQuery(String qid, long now) {
+        Long sentAt = recentQueries.get(qid);
+        return sentAt != null && now - sentAt < CACHE_NANOS
+            || openHandles.stream().anyMatch(handle -> handle.queryId.equals(qid));
+    }
+
+    private Set<UUID> applyCache(Handle handle) {
+        synchronized (lock) {
+            long now = System.nanoTime();
+            recentQueries.values().removeIf(sentAt -> now - sentAt >= CACHE_NANOS);
+            Set<UUID> stale = new LinkedHashSet<>();
+            for (UUID id : handle.queried) {
+                CachedState state = cache.get(id);
+                if (state == null || now - state.at() >= CACHE_NANOS) {
+                    stale.add(id);
+                } else if (state.online()) {
+                    handle.onHostSignal(id, true);
+                }
+            }
+            if (!stale.isEmpty()) {
+                recentQueries.put(handle.queryId, now);
+            }
+            return stale;
+        }
+    }
+
+    private void rememberQueried(UUID owner, Set<UUID> profiles, long sentAt) {
+        synchronized (lock) {
+            if (!Objects.equals(cacheOwner, owner)) {
+                return;
+            }
+            for (UUID id : profiles) {
+                CachedState state = cache.get(id);
+                if (state == null || state.at() - sentAt < 0) {
+                    cache.put(id, new CachedState(false, sentAt));
+                }
+            }
+        }
+    }
+
+    private record CachedState(boolean online, long at) {
     }
 
     private final class Handle implements HostDiscovery {
@@ -125,6 +194,8 @@ public final class HostDiscoveryService implements AutoCloseable {
                 end(Reason.NOT_SIGNED_IN, "No signed-in Minecraft account", null);
                 return;
             }
+            UUID owner = signalingClient.getLocalProfileId();
+            Set<UUID> stale = applyCache(this);
             CompletableFuture<Void> relayReady;
             synchronized (this) {
                 if (!open) {
@@ -143,11 +214,16 @@ public final class HostDiscoveryService implements AutoCloseable {
                     return;
                 }
                 // Send outside the monitor so close() never waits for it.
-                signalingClient.sendClientMessage(queried, new PeerMessage.HostQuery(queryId)).whenComplete((sent, sendErr) -> {
+                long sentAt = System.nanoTime();
+                CompletableFuture<Void> send = stale.isEmpty()
+                    ? CompletableFuture.completedFuture(null)
+                    : signalingClient.sendClientMessage(stale, new PeerMessage.HostQuery(queryId));
+                send.whenComplete((sent, sendErr) -> {
                     if (sendErr != null) {
                         fail(Failures.toApiError(sendErr, Reason.SIGNALING_UNAVAILABLE, "Could not send the host queries"));
                         return;
                     }
+                    rememberQueried(owner, stale, sentAt);
                     ClientThread.post(() -> {
                         synchronized (this) {
                             if (!open || readySettled) {
@@ -157,7 +233,7 @@ public final class HostDiscoveryService implements AutoCloseable {
                         }
                         readyFuture.complete(null);
                     });
-                    SculkLink.LOGGER.debug("Discovery {} sent {} host queries", id, queried.size());
+                    SculkLink.LOGGER.debug("Discovery {} sent {} host queries", id, stale.size());
                 });
             }, worker);
         }
