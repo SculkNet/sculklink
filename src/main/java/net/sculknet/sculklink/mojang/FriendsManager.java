@@ -45,6 +45,8 @@ public final class FriendsManager implements AutoCloseable {
     private final AtomicLong pushedRemovalCount = new AtomicLong();
     private final Map<UUID, PresenceStatusDto> presenceMap = new ConcurrentHashMap<>();
     private final Set<UUID> signaledHostingProfiles = ConcurrentHashMap.newKeySet();
+    // Guards pushed removals and the cache writes that check them, so no write undoes a removal.
+    private final Object cacheLock = new Object();
     private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
     private volatile PresenceStatus localStatus = PresenceStatus.ONLINE;
     private volatile Boolean friendsEnabled;
@@ -239,10 +241,16 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     public void onDiscoveredHost(UUID profileId, boolean online) {
-        if (profileId == null || !isFriend(profileId)) {
+        if (profileId == null) {
             return;
         }
-        boolean changed = online ? signaledHostingProfiles.add(profileId) : signaledHostingProfiles.remove(profileId);
+        boolean changed;
+        synchronized (cacheLock) {
+            if (!isFriend(profileId)) {
+                return;
+            }
+            changed = online ? signaledHostingProfiles.add(profileId) : signaledHostingProfiles.remove(profileId);
+        }
         if (changed) {
             notifyChanged();
         }
@@ -258,19 +266,16 @@ public final class FriendsManager implements AutoCloseable {
         if (!online && !(message instanceof PeerMessage.HostOffline)) {
             return;
         }
-        if (!isFriend(fromProfileId)) {
-            return;
+        boolean changed;
+        synchronized (cacheLock) {
+            if (!isFriend(fromProfileId)) {
+                return;
+            }
+            changed = online ? signaledHostingProfiles.add(fromProfileId) : signaledHostingProfiles.remove(fromProfileId);
         }
-        if (online) {
-            if (signaledHostingProfiles.add(fromProfileId)) {
-                SculkLink.LOGGER.info("Friend {} signaled active P2P host", fromProfileId);
-                notifyChanged();
-            }
-        } else {
-            if (signaledHostingProfiles.remove(fromProfileId)) {
-                SculkLink.LOGGER.info("Friend {} signaled P2P host stopped", fromProfileId);
-                notifyChanged();
-            }
+        if (changed) {
+            SculkLink.LOGGER.info(online ? "Friend {} signaled active P2P host" : "Friend {} signaled P2P host stopped", fromProfileId);
+            notifyChanged();
         }
     }
 
@@ -375,14 +380,16 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     private void updatePresenceEntry(PresenceStatusDto dto) {
-        if (pushedRemovals.containsKey(dto.profileId())) {
-            return;
-        }
-        PresenceStatusDto previous = presenceMap.put(dto.profileId(), dto);
-        if (dto.status() == PresenceStatus.OFFLINE) {
-            signaledHostingProfiles.remove(dto.profileId());
-        } else if (previous != null && canBeHosting(previous.status()) && !canBeHosting(dto.status())) {
-            signaledHostingProfiles.remove(dto.profileId());
+        synchronized (cacheLock) {
+            if (pushedRemovals.containsKey(dto.profileId())) {
+                return;
+            }
+            PresenceStatusDto previous = presenceMap.put(dto.profileId(), dto);
+            if (dto.status() == PresenceStatus.OFFLINE) {
+                signaledHostingProfiles.remove(dto.profileId());
+            } else if (previous != null && canBeHosting(previous.status()) && !canBeHosting(dto.status())) {
+                signaledHostingProfiles.remove(dto.profileId());
+            }
         }
     }
 
@@ -400,9 +407,11 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     private void denyRemovedFriend(UUID profileId) {
-        pushedRemovals.put(profileId, pushedRemovalCount.incrementAndGet());
-        presenceMap.remove(profileId);
-        signaledHostingProfiles.remove(profileId);
+        synchronized (cacheLock) {
+            pushedRemovals.put(profileId, pushedRemovalCount.incrementAndGet());
+            presenceMap.remove(profileId);
+            signaledHostingProfiles.remove(profileId);
+        }
         notifyChanged();
     }
 
