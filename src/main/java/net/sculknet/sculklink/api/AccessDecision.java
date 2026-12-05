@@ -13,10 +13,7 @@ public final class AccessDecision {
         this.accountName = accountName;
     }
 
-    /**
-     * Allows the player. The name must be the current Mojang account name: SculkLink uses it to verify
-     * the session proof, so a wrong name fails the join.
-     */
+    /** Allows the player. The name is the current Mojang account name, used in log messages. */
     public static AccessDecision allow(String accountName) {
         if (accountName == null || accountName.isBlank()) {
             throw new IllegalArgumentException("accountName must not be null or blank");

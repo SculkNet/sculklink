@@ -51,8 +51,8 @@ public interface SculkLinkApi {
      * UPnP port mapping follows the user's configuration.
      *
      * <p>Fails with NOT_SIGNED_IN, NO_WORLD, ALREADY_HOSTING, PUBLISH_FAILED, SIGNALING_UNAVAILABLE,
-     * or STOPPED. After ALREADY_HOSTING the existing session stays active. A LAN publication
-     * stays.
+     * AUTH_FAILED, or STOPPED. After ALREADY_HOSTING the existing session stays active. A LAN
+     * publication stays.
      *
      * @throws NullPointerException if an argument is null
      */

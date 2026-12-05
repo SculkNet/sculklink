@@ -46,4 +46,4 @@ Your chat confirms the world is open to multiplayer with a clickable port number
 
 1. Open the Friends List.
 2. Friends currently hosting show as **Online (LAN)** with a **Join** button next to their name.
-3. Click **Join**. SculkLink verifies your Mojang session, opens a direct WebRTC tunnel, and connects you to their world.
+3. Click **Join**. SculkLink verifies both players with their Mojang profile keys, opens a WebRTC tunnel, and connects you to their world.

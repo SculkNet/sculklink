@@ -23,7 +23,7 @@ public final class SculkLinkException extends RuntimeException {
     }
 
     public enum Reason {
-        /** No Minecraft account is signed in, or it has no Mojang session. */
+        /** Includes an account with no Mojang profile key. */
         NOT_SIGNED_IN,
         NO_WORLD,
         ALREADY_HOSTING,
@@ -32,9 +32,9 @@ public final class SculkLinkException extends RuntimeException {
         STOPPED,
         /** Includes a join that the host denies. */
         TIMEOUT,
-        /** The host rejected the join request. */
+        /** Current hosts do not send a rejection. */
         REJECTED,
-        /** Mojang session authentication failed. */
+        /** The relay rejected the account, or the host identity check failed. */
         AUTH_FAILED,
         CONNECTION_FAILED,
         CANCELLED,

@@ -17,6 +17,11 @@
 - Try having the other player host instead, or enable `enableUpnp: true` in `config/sculklink.json` on a router that supports UPnP.
 - Check that your system firewall (such as Windows Defender Firewall or `ufw`) allows Java / Minecraft outbound UDP traffic.
 
+## Hosting or Joining Reports That There Is No Profile Key
+
+- SculkLink needs the Mojang profile key that Minecraft uses to sign chat. Start the game online with a Microsoft account.
+- Check your computer clock. Expired keys and wrongly timed messages are rejected.
+
 ## WebRTC Native Library Failed to Load
 
 SculkLink downloads `webrtc-java` natives automatically into `config/sculklink/natives/` on first launch.
@@ -31,6 +36,7 @@ SculkLink logs all key events under the `sculklink` logger in `logs/latest.log`:
 
 - `Connected to Mojang signaling service`
 - `SculkLink hosting active on local port <port>`
-- `Issued Mojang auth challenge to friend <name>`
-- `Verified friend <name> via Mojang hasJoined`
+- `Connected to the signaling relay`
+- `Sent a join challenge to <name>`
+- `Verified the Mojang profile of <name>`
 - `WebRTC P2P channel open` / `Bridged WebRTC peer`

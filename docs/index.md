@@ -7,7 +7,7 @@ SculkLink is a client-only Minecraft **1.21.1** mod for **Fabric** and **NeoForg
 - **Native Mojang Friends List**: Uses Mojang's official Friends and Presence services. Manage friends, requests, and online status directly in-game.
 - **Direct Peer-to-Peer Hosting**: Open your singleplayer world from **Pause Menu -> Multiplayer... -> Multiplayer: Online**. Minecraft packets travel over encrypted WebRTC DataChannels (DTLS), using a direct connection when available.
 - **No Central Game Servers**: A signaling relay helps players connect. If a direct connection fails, TURN can forward encrypted gameplay and voice traffic.
-- **Mojang-Verified Security**: Join requests are verified through Mojang's `join`/`hasJoined` session servers and encrypted with ephemeral X25519 + AES-256-GCM keys. Only accounts on your Friends List can join your world.
+- **Mojang-Verified Security**: Host and guest verify each other with Mojang-certified profile keys, and connection setup is encrypted with ephemeral X25519 + AES-256-GCM keys. Only accounts on your Friends List can join your world.
 - **Cross-Loader and Cross-OS**: Fabric and NeoForge clients can join each other across Linux, Windows, and macOS. Platform WebRTC native libraries download automatically on first launch.
 
 ## Requirements

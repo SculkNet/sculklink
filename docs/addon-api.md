@@ -93,9 +93,9 @@ api.stopOnlineHosting();
 status.close();
 ```
 
-The policy returns `AccessDecision.allow(accountName)` with the player's current Mojang account name, or `AccessDecision.deny()`. SculkLink needs the name to verify the player's Mojang session proof. A `null` result or an exception means deny. The host's own account can always log in.
+The policy returns `AccessDecision.allow(accountName)` with the player's current Mojang account name, or `AccessDecision.deny()`. A `null` result or an exception means deny. The host's own account is always allowed. SculkLink calls the policy from network and server threads, so it must be thread-safe and must not block.
 
-SculkLink checks the policy for discovery queries and join requests, after it verifies the Mojang session proof, at the WebRTC offer, when a data channel opens, and at Minecraft login while online hosting is active. Minecraft's own login checks still apply. A change applies from the next check. An action that already passed a check, such as a join accepted just before the change, can still complete. The login check runs again when the player logs in.
+SculkLink checks the policy at discovery, during the join, and at Minecraft login. A change applies from the next check and does not remove players who are already in the world. [Architecture and Security](architecture-and-security.md#3-access-control) describes the checks and the [world port](architecture-and-security.md#5-world-port).
 
 ## Join by Profile UUID
 
@@ -137,8 +137,4 @@ A discovery takes at most `SculkLinkApi.MAX_DISCOVERY_PROFILES` (256) profiles, 
 
 A host answers a discovery query or join request only when its access policy allows the sender. Announcements and hosted-world presence also go only to allowed players. A denied join therefore ends with `TIMEOUT`, and a missing reply does not mean that a player is offline. With a custom policy, Mojang friends see the host as playing single-player.
 
-This covers what SculkLink sends. The signaling relay does not yet authenticate the sender or the subscriber of a message. See [Known Limits](architecture-and-security.md#known-limits).
-
-## Sample
-
-The separate `sculklink-api-samples` folder has a sample addon (`sample-addon`) that uses only `net.sculknet.sculklink.api`. It compiles against the packaged Fabric and NeoForge JARs.
+This covers what SculkLink sends. The relay operator can still see who messages whom. See [Known Limits](architecture-and-security.md#known-limits).

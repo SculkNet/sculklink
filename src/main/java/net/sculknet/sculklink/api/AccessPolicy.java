@@ -7,7 +7,6 @@ import java.util.UUID;
  * Decides which Mojang profiles can use an online hosting session. SculkLink calls it often, from
  * network and server threads, so it must be thread-safe and must not block or wait for the client
  * thread. A {@code null} result or an exception means deny. The host's own profile is not checked.
- *
  * <p>A change takes effect at the next check. An action that already passed a check can complete.
  */
 @FunctionalInterface

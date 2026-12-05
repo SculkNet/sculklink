@@ -2,63 +2,174 @@
 
 SculkLink separates friend management, signaling, and gameplay traffic. Gameplay travels over encrypted WebRTC, either directly or through a TURN relay.
 
-## Connection Flow
+## Identity
+
+A player is identified by the Mojang profile UUID and the profile certificate that Minecraft uses for signed chat: an expiry time, an RSA public key, and a Mojang signature over both and the UUID. SculkLink signs with the private key (SHA256withRSA), which stays on your computer. The handshake does not call Mojang `join` or `hasJoined`. The Minecraft login to the integrated server still does its own Mojang check.
+
+Players verify each other's certificates with the Mojang keys that Minecraft loads. If those keys are missing, verification fails. An account without a profile key cannot host or join online.
+
+## Relay (Protocol v2)
+
+All signaling goes through the SculkLink relay. The relay URL must use HTTPS, except for `localhost` and `127.0.0.1`.
+
+| Request | Use |
+| --- | --- |
+| `POST /v2/auth/challenge` | One-use challenge. |
+| `POST /v2/auth/session` | Exchanges the certificate and a signature over the relay origin, challenge, and UUID for a token of at most one hour. |
+| `GET /v2/inbox/ws` | WebSocket for messages to this profile. The token is in the `Authorization` header. |
+| `POST /v2/send` | One message to 1 to 64 profiles. The relay adds the sender and a timestamp. |
+| `POST /v2/turn` | TURN credentials, cached by the client for at most 50 minutes. |
+
+The client gets a new token before the old one expires, and after HTTP 401 or WebSocket close code 4401. It rejects frames above 16 KB before it parses them, keeps at most 64 unprocessed messages, and drops messages whose timestamp differs from local time by more than 120 seconds. Nothing is compressed.
+
+Mojang's signaling service still carries presence and friend updates. SculkLink ignores peer messages from it.
+
+## Peer Messages
+
+Each message body is JSON with `"v": 2` and a `type`. Unknown versions, unknown or missing fields, and out-of-range values are rejected. A body is at most 10 KB, a session description at most 6000 characters, and there are at most four UDP ports, from 1024 to 65535. Session and query IDs are 16 random bytes.
+
+| Type | Content |
+| --- | --- |
+| `HOST_QUERY` | Random query ID. |
+| `HOST_ONLINE` | Query ID when it is a reply, none for an announcement. |
+| `HOST_OFFLINE` | Nothing. |
+| `JOIN_REQUEST` | Session ID, guest X25519 key, guest nonce. |
+| `JOIN_CHALLENGE` | Host X25519 key, host nonce, host certificate and signature. |
+| `JOIN_PROOF` | Guest certificate and signature. |
+| `SEALED` | Session ID, sequence number, IV, and an encrypted `JOIN_ACCEPTED`, `OFFER`, `ANSWER`, or `CLOSE`. |
+
+A reply to a host query counts only if it carries the query ID of an open discovery.
+
+## Join Handshake
 
 ```text
-Friend (Client)                  Mojang Services               Signaling relay (on-demand)               Host
-      |                                 |                                |                            |
-      |--- Open Friends / Click Join ----------------------------------->|--- JOIN_REQUEST (X25519) ->|
-      |                                 |                                |<-- JOIN_CHALLENGE ---------|
-      |--- POST /session/minecraft/join>|                                |                            |
-      |--- JOIN_PROOF -------------------------------------------------->|--- JOIN_PROOF ------------>|
-      |                                 |<-- GET /hasJoined -------------|----------------------------|
-      |                                 |                                |<-- JOIN_ACCEPTED ----------|
-      |<== Encrypted OFFER / ANSWER / ICE (ephemeral X25519 AES-GCM) ===>|<==========================>|
-      |                                 |                                |   (relay WS closes)        |
-      |<==================== WebRTC DTLS Tunnel, direct or via TURN ==============================>|
+Guest                                   Host
+  |--- JOIN_REQUEST ----------------------->|  access check
+  |<-- JOIN_CHALLENGE (cert, signature) ----|
+  |  checks host cert and signature         |
+  |--- JOIN_PROOF (cert, signature) ------->|  access check, checks cert and signature
+  |<-- SEALED JOIN_ACCEPTED ----------------|  access check
+  |--- SEALED OFFER ----------------------->|  access check
+  |<-- SEALED ANSWER -----------------------|
+  |<========= WebRTC DTLS, direct or via TURN =========>|
 ```
 
 ## Security Properties
 
-### 1. Mojang Session Proof Before WebRTC
+The offer and answer carry all ICE candidates. There is no trickle ICE.
 
-Before the host creates a WebRTC peer connection or sends any SDP or ICE candidates (which contain IP addresses):
+The integrated server still runs the normal Minecraft login check.
 
-1. The guest creates an ephemeral X25519 key pair and sends `JOIN_REQUEST` with its public key.
-2. The host checks that the active access policy allows the sender. The built-in Friends feature allows the host's Mojang Friends List. The host creates a random 16-byte nonce and its own X25519 key pair, and computes a Minecraft SHA-1 `serverId` from `sessionId`, `nonce`, both public keys, and both Mojang UUIDs.
-3. The host sends `JOIN_CHALLENGE`, with no IP address or SDP.
-4. The guest sends a session proof to `https://sessionserver.mojang.com/session/minecraft/join` with its Microsoft/Mojang access token, then sends `JOIN_PROOF`.
-5. The host verifies the proof with `https://sessionserver.mojang.com/session/minecraft/hasJoined` and checks that the returned UUID matches the friend.
+### 2. Join Handshake
 
-Pending challenges expire after 30 seconds and are capped at 16 concurrent challenges.
+1. Both sides sign a SHA-256 transcript of the session ID, both profile UUIDs, both ephemeral X25519 keys, and both nonces. Host and guest use different signature prefixes.
+2. HKDF-SHA256 over the X25519 shared secret, salted with the transcript, gives one AES-256-GCM key for each direction.
+3. Sealed messages authenticate the session ID, sender, receiver, and sequence number. The sequence number must increase.
+4. Offers and answers, with their DTLS fingerprints and IP addresses, travel only inside sealed messages. This binds the DTLS connection to both Mojang identities.
 
-The host checks the access policy again after it verifies the proof, when the WebRTC offer arrives, and when a data channel opens. A change applies from the next check. An action that already passed a check can still complete, and the integrated server checks again at login. The host does not reply to a join request that the policy denies at the first check.
+The offer and answer carry all ICE candidates. Each side gathers candidates for at most 1500 ms and waits at most 2 more seconds for TURN credentials. Without credentials it uses STUN only.
 
-### 2. Forward-Secret Handshake Encryption
+A host that denies a player or cannot verify them does not reply, and the join times out after 25 seconds.
 
-Both sides derive a 256-bit AES-GCM session key from the ephemeral `X25519` shared secret and `serverId`. All `OFFER`, `ANSWER`, and `ICE_CANDIDATE` messages are gzip-compressed and encrypted with this session key. Any WebRTC signaling frame that is not encrypted with a verified session key is rejected.
+### 3. Access Control
 
-### 3. On-Demand Relay Connections
+The active access policy decides who gets in. The built-in Friends feature allows the host's Mojang friends, and an addon can supply its own policy. The host checks it at each host query, handshake step, and data channel, and again at Minecraft login. A change applies from the next check. Players already in the world stay.
+
+The friends policy uses the last list that Mojang confirmed:
+
+- A friend you remove, or one that Mojang reports as removed, is denied immediately. The player stays denied until a newer list from Mojang shows the friendship.
+- A list older than 10 minutes denies everyone until a fetch succeeds.
+
+### 4. Server Login
+
+Minecraft traffic enters the WebRTC data channel through a loopback socket (`127.0.0.1`). The host records which profile authenticated on each of these bridge connections, and `PlayerListMixin` checks the verified Mojang UUID at login while online hosting is active:
+
+| Connection | Allowed |
+| --- | --- |
+| Bridge | Only the profile that authenticated on it, while the policy allows it. |
+| Host's own profile, direct | Yes. |
+| Other direct connection to a LAN world | Only while the policy allows it. |
+| Other direct connection to an online-only world | No. |
+
+Bridge connections left over from ended hosting are rejected. After online hosting stops, a LAN world behaves like vanilla.
+
+### 5. World Port
+
+Minecraft has one port for LAN and online hosting. A port opened for online hosting listens on `127.0.0.1` only and is not announced on the local network. SculkLink closes it when hosting stops or fails and disconnects the players who used it. The login restriction stays until the world is published again.
+
+A LAN world that was already open, including one from `/publish`, stays open. As in vanilla, a published world keeps its mode until you leave it.
+
+## Signaling Relay
+
+The relay URL must use HTTPS, except for `localhost` and `127.0.0.1`.
+
+| Request | Use |
+| --- | --- |
+| `POST /v2/auth/challenge` | One-use challenge. |
+| `POST /v2/auth/session` | Exchanges the certificate and a signature over the relay origin, challenge, and UUID for a token of at most one hour. |
+| `GET /v2/inbox/ws` | WebSocket for messages to this profile. |
+| `POST /v2/send` | One message to 1 to 64 profiles. The relay adds the sender and a timestamp. |
+| `POST /v2/turn` | TURN credentials, cached by the client for at most 50 minutes. |
+
+The client rejects frames above 16 KB and drops messages whose timestamp differs from local time by more than 120 seconds. Idle clients hold no WebSocket. It is open during hosting, host discovery, and a join handshake, and closes 60 seconds after the last of these ends.
+
+Mojang's signaling service still carries presence and friend updates. SculkLink ignores peer messages from it.
+
+## Peer Messages
+
+Each message is JSON with `"v": 2` and a `type`. Unknown versions, unknown or missing fields, and out-of-range values are rejected.
+
+| Type | Content |
+| --- | --- |
+| `HOST_QUERY` | Random query ID. |
+| `HOST_ONLINE` | Query ID when it is a reply, none for an announcement. |
+| `HOST_OFFLINE` | Nothing. |
+| `JOIN_REQUEST` | Session ID, guest X25519 key, guest nonce. |
+| `JOIN_CHALLENGE` | Host X25519 key, host nonce, host certificate and signature. |
+| `JOIN_PROOF` | Guest certificate and signature. |
+| `SEALED` | Session ID, sequence number, IV, and an encrypted `JOIN_ACCEPTED`, `OFFER`, `ANSWER`, or `CLOSE`. |
+
+The client keeps each friend's hosting state for 45 seconds and only queries friends without a recent state. Announcements update it. A reply counts only if it carries a recent query ID.
+
+## Limits
+
+| Item | Limit |
+| --- | --- |
+| Message body | 10 KB, with a session description of at most 6000 characters |
+| Pending handshakes on a host | 2 per profile, 16 total, 30 seconds each |
+| Guest sessions on a host | 2 per profile, 8 total |
+| Accepted guest without an offer | 30 seconds |
+| Offer without a game channel | 60 seconds |
+| Join attempts on a client | One at a time |
+| UDP ports | 4, from 1024 to 65535 |
+| Bridge write queue | 8 MB or 8192 messages, 10 seconds per write |
+| Join tunnel | One connection, within 30 seconds |
+
+A host rejects reused session IDs. It accepts one `sculklink-mc` data channel and one channel for each UDP port in its `JOIN_ACCEPTED`, and closes any other channel before it opens a socket. A guest opens a UDP port only if both its own `udpBridgePorts` and the host list it.
+
+When a guest session fails or closes, or hosting stops, its keys, registry entry, data channels, WebRTC connection, and bridges are released together.
+
+## Access Control
+
+The host checks that the active access policy allows the sender that the relay authenticated: at a host query, the join request, and the join proof, before it sends `JOIN_ACCEPTED`, at the offer, and when a data channel opens. The built-in Friends policy allows the host's Mojang Friends List. A change applies from the next check. An action that already passed a check can still complete, and the integrated server checks again at login.
+
+Minecraft TCP traffic goes through a loopback socket (`127.0.0.1`) into the WebRTC data channel, which is encrypted with DTLS. While online hosting is active, `PlayerListMixin` checks the verified Mojang UUID of every connecting player against the active access policy. A player that the policy does not allow is rejected, even through the local port. The host's own account is allowed, and Minecraft's normal login checks still apply.
+
+## On-Demand Relay Connections
 
 - Idle clients hold no WebSocket to the signaling relay.
 - The Friends List, or an addon host discovery, holds the relay WebSocket while the discovery is open.
-- **Join** holds it during the handshake and closes it when the WebRTC DataChannel opens.
+- **Join** holds it during the handshake, until the data channel opens.
 - Hosting holds it while **Multiplayer** is set to **Online**.
-- All signaling POST requests send `Cache: no`, so the relay does not store payloads.
-
-### 4. Encrypted Gameplay and Server Access Control
-
-- Minecraft TCP traffic goes through a loopback socket (`127.0.0.1`) into the WebRTC DataChannel, which is encrypted with DTLS.
-- While online hosting is active, `PlayerListMixin` checks the verified Mojang UUID of every connecting player against the active access policy. A player that the policy does not allow is rejected, even through the local port. The host's own account is allowed, and Minecraft's normal login checks still apply.
-
+- The WebSocket closes 60 seconds after the last of these ends.
 
 ## Who Owns What
 
 | Area | Owner | Notes |
 | --- | --- | --- |
 | Access decisions | The `AccessPolicy` of the active hosting session | The built-in Friends policy allows current Mojang friends. An addon can supply its own. Hosting and the login check use the same policy. |
-| Online hosting session | SculkLink core (`P2pHostSession`) | One at a time. It owns its relay lease, pending challenges, accepted sessions, WebRTC peers, bridges, session keys, and UPnP mapping, and releases them when it ends. Callbacks from an ended session cannot accept a join, create a bridge, or announce a world. |
-| Join attempts | SculkLink core (`P2pClientConnector`) | One per client. It owns its relay lease, session key, WebRTC peer, and local bridges. The tunnel is ready before Minecraft login, and the caller opens the connection screen. |
+| Online hosting session | SculkLink core (`P2pHostSession`) | One at a time. It owns its relay lease, guest sessions with their keys, WebRTC peers, bridges, and UPnP mapping, and releases them when it ends. Callbacks from an ended session cannot accept a join, create a bridge, or announce a world. |
+| Join attempts | SculkLink core (`P2pClientConnector`) | One per client. It owns its relay lease, session keys, WebRTC peer, and local bridges. The tunnel is ready before Minecraft login, and the caller opens the connection screen. |
 | Host discovery | SculkLink core (`HostDiscoveryService`) | Each discovery holds one relay lease while open and reports replies only from the profiles it queried. |
 | Friends List, requests, presence, announcements | Built-in Friends feature | The Friends screen uses the public discovery and join operations. Announcements and hosted-world presence go only to friends that the active policy allows. |
 | Host world screen (LAN and online) | Built-in Friends feature | Online hosting uses the public API. LAN publishing uses Minecraft directly. Stopping online hosting does not unpublish a LAN world. |
@@ -67,5 +178,6 @@ Addons use the public API described in [Addon API](addon-api.md).
 
 ## Known Limits
 
-- The signaling relay forwards messages by profile topic. It does not yet authenticate message senders or topic subscribers, and it has no signaling rate limits. A third party who knows two profile UUIDs can read or forge messages that use the pair key. The discovery privacy rule therefore covers what SculkLink sends, not a party that watches the relay. Join admission is not affected: the host still requires a Mojang session proof, and later signaling uses the session key.
-- The relay has no WebSocket connection limits. It does not consistently enforce its 8,192-unit signaling body limit on the actual bytes while it reads a request.
+- The relay operator can see profile UUIDs, who messages whom and when, and the discovery and handshake messages. They cannot read sealed messages or take over a connection.
+- A certificate stays valid until it expires. There is no revocation check.
+- Any local program can connect to a loopback bridge port before Minecraft does. The integrated server login check does not yet require the profile that authenticated on the bridge.
