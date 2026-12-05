@@ -7,7 +7,9 @@ import net.sculknet.sculklink.api.HostDiscoveryListener;
 import net.sculknet.sculklink.api.SculkLinkApi;
 import net.sculknet.sculklink.api.SculkLinkException;
 import net.sculknet.sculklink.api.SculkLinkException.Reason;
-import net.sculknet.sculklink.signaling.P2pSignalMessage;
+import net.sculknet.sculklink.signaling.Failures;
+import net.sculknet.sculklink.signaling.HandshakeCrypto;
+import net.sculknet.sculklink.signaling.PeerMessage;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
 import java.util.Collection;
@@ -80,25 +82,24 @@ public final class HostDiscoveryService implements AutoCloseable {
         }
     }
 
-    private void onPeerSignal(UUID fromProfileId, P2pSignalMessage signal) {
-        if (fromProfileId == null || signal == null) {
-            return;
-        }
-        boolean online;
-        if (signal.type() == P2pSignalMessage.Type.HOST_ONLINE) {
-            online = true;
-        } else if (signal.type() == P2pSignalMessage.Type.HOST_OFFLINE) {
-            online = false;
-        } else {
-            return;
-        }
-        for (Handle handle : openHandles) {
-            handle.onHostSignal(fromProfileId, online);
+    private void onPeerSignal(UUID fromProfileId, PeerMessage message) {
+        if (message instanceof PeerMessage.HostOnline online) {
+            for (Handle handle : openHandles) {
+                // A null query ID is an announcement, which every discovery gets.
+                if (online.qid() == null || online.qid().equals(handle.queryId)) {
+                    handle.onHostSignal(fromProfileId, true);
+                }
+            }
+        } else if (message instanceof PeerMessage.HostOffline) {
+            for (Handle handle : openHandles) {
+                handle.onHostSignal(fromProfileId, false);
+            }
         }
     }
 
     private final class Handle implements HostDiscovery {
         final String id = UUID.randomUUID().toString();
+        final String queryId = HandshakeCrypto.randomId();
         final Set<UUID> queried;
         final HostDiscoveryListener listener;
         final CompletableFuture<Void> readyFuture = new CompletableFuture<>();
@@ -135,21 +136,16 @@ public final class HostDiscoveryService implements AutoCloseable {
             }
             relayReady.whenCompleteAsync((ignored, err) -> {
                 if (err != null) {
-                    end(Reason.SIGNALING_UNAVAILABLE, "Could not reach the SculkLink relay", err);
+                    fail(Failures.toApiError(err, Reason.SIGNALING_UNAVAILABLE, "Could not reach the SculkLink relay"));
                     return;
                 }
                 if (!isOpen()) {
                     return;
                 }
                 // Send outside the monitor so close() never waits for it.
-                P2pSignalMessage query = P2pSignalMessage.hostQuery();
-                List<CompletableFuture<Void>> sends = new java.util.ArrayList<>();
-                for (UUID profileId : queried) {
-                    sends.add(signalingClient.sendClientMessage(profileId, query));
-                }
-                CompletableFuture.allOf(sends.toArray(new CompletableFuture[0])).whenComplete((sent, sendErr) -> {
+                signalingClient.sendClientMessage(queried, new PeerMessage.HostQuery(queryId)).whenComplete((sent, sendErr) -> {
                     if (sendErr != null) {
-                        end(Reason.SIGNALING_UNAVAILABLE, "Could not send the host queries", sendErr);
+                        fail(Failures.toApiError(sendErr, Reason.SIGNALING_UNAVAILABLE, "Could not send the host queries"));
                         return;
                     }
                     ClientThread.post(() -> {
@@ -164,6 +160,10 @@ public final class HostDiscoveryService implements AutoCloseable {
                     SculkLink.LOGGER.debug("Discovery {} sent {} host queries", id, queried.size());
                 });
             }, worker);
+        }
+
+        private void fail(SculkLinkException error) {
+            end(error.reason(), error.getMessage(), error);
         }
 
         void onHostSignal(UUID fromProfileId, boolean online) {

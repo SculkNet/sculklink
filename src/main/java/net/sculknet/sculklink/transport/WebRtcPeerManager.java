@@ -21,43 +21,49 @@ import dev.onvoid.webrtc.RTCSdpType;
 import dev.onvoid.webrtc.RTCSessionDescription;
 import dev.onvoid.webrtc.SetSessionDescriptionObserver;
 import net.sculknet.sculklink.SculkLink;
-import net.sculknet.sculklink.signaling.P2pSignalMessage;
-import net.sculknet.sculklink.signaling.SignalingClient;
+import net.sculknet.sculklink.signaling.SealedPayload;
 
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+/** No trickle ICE. {@link Peer#close()} is the one place that disposes native objects. */
 public final class WebRtcPeerManager implements AutoCloseable {
     public static final String DATA_CHANNEL_LABEL = "sculklink-mc";
     public static final String UDP_CHANNEL_PREFIX = "sculklink-udp-";
+    public static final int GAME_CHANNEL = -1;
+    private static final long GATHERING_TIMEOUT_MS = 1500;
 
-    public static int parseUdpChannelPort(String label) {
-        if (label == null || !label.startsWith(UDP_CHANNEL_PREFIX)) {
-            return -1;
-        }
-        try {
-            int port = Integer.parseInt(label.substring(UDP_CHANNEL_PREFIX.length()));
-            return (port >= 1024 && port <= 65535) ? port : -1;
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+    /** Called on WebRTC threads, so implementations must not block. */
+    public interface PeerEvents {
+        void onChannelOpen(int udpPort, PeerChannel channel);
+
+        void onFailed();
     }
 
     private final HttpClient httpClient;
     private final Path configDir;
+    private final Set<Peer> peers = ConcurrentHashMap.newKeySet();
+    // Native close and dispose never run inside a WebRTC callback.
+    private final ExecutorService releaseExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SculkLink-WebRtc-Release");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile PeerConnectionFactory factory;
     private volatile boolean unavailable;
-    private final Map<String, PeerEntry> peers = new ConcurrentHashMap<>();
+    private volatile boolean closed;
 
     public WebRtcPeerManager(HttpClient httpClient, Path configDir) {
         this.httpClient = httpClient;
@@ -69,7 +75,7 @@ public final class WebRtcPeerManager implements AutoCloseable {
     }
 
     public synchronized boolean isAvailable() {
-        if (unavailable) {
+        if (unavailable || closed) {
             return false;
         }
         if (factory != null) {
@@ -89,238 +95,55 @@ public final class WebRtcPeerManager implements AutoCloseable {
         }
     }
 
-    public CompletableFuture<RTCDataChannel> createClientOffer(
-        UUID hostProfileId,
-        String sessionId,
-        RTCIceServer turnServer,
-        SignalingClient signaling,
-        List<Integer> udpPorts,
-        BiConsumer<Integer, RTCDataChannel> onUdpChannelOpen
-    ) {
-        CompletableFuture<RTCDataChannel> future = new CompletableFuture<>();
-        if (!isAvailable()) {
-            future.completeExceptionally(new IllegalStateException("WebRTC native runtime unavailable"));
-            return future;
-        }
-        CompletableFuture<Void> gatheringDone = new CompletableFuture<>();
-        RTCPeerConnection pc = createPeerConnection(hostProfileId, sessionId, turnServer, null, gatheringDone);
-        RTCDataChannelInit init = new RTCDataChannelInit();
-        init.ordered = true;
-        RTCDataChannel channel = pc.createDataChannel(DATA_CHANNEL_LABEL, init);
-        channel.registerObserver(new RTCDataChannelObserver() {
-            @Override
-            public void onBufferedAmountChange(long previousAmount) {
-            }
-
-            @Override
-            public void onStateChange() {
-                if (channel.getState() == RTCDataChannelState.OPEN) {
-                    future.complete(channel);
+    public Peer offer(RTCIceServer turnServer, List<Integer> udpPorts, PeerEvents events) {
+        Peer peer = createPeer(turnServer, Map.of(), events);
+        try {
+            peer.call(pc -> {
+                peer.createChannel(pc, DATA_CHANNEL_LABEL, GAME_CHANNEL);
+                for (int port : udpPorts) {
+                    peer.createChannel(pc, UDP_CHANNEL_PREFIX + port, port);
                 }
-            }
-
-            @Override
-            public void onMessage(RTCDataChannelBuffer buffer) {
-            }
-        });
-
-        List<RTCDataChannel> extraChannels = new ArrayList<>();
-        if (udpPorts != null && onUdpChannelOpen != null) {
-            for (Integer portObj : udpPorts) {
-                if (portObj == null || portObj < 1024 || portObj > 65535) {
-                    continue;
-                }
-                int port = portObj;
-                RTCDataChannelInit udpInit = new RTCDataChannelInit();
-                udpInit.ordered = false;
-                udpInit.maxRetransmits = 0;
-                RTCDataChannel udpChannel = pc.createDataChannel(UDP_CHANNEL_PREFIX + port, udpInit);
-                extraChannels.add(udpChannel);
-                udpChannel.registerObserver(new RTCDataChannelObserver() {
-                    @Override
-                    public void onBufferedAmountChange(long previousAmount) {
-                    }
-
-                    @Override
-                    public void onStateChange() {
-                        if (udpChannel.getState() == RTCDataChannelState.OPEN) {
-                            onUdpChannelOpen.accept(port, udpChannel);
-                        }
-                    }
-
-                    @Override
-                    public void onMessage(RTCDataChannelBuffer buffer) {
-                    }
-                });
-            }
+                pc.createOffer(new RTCOfferOptions(), peer.localDescriptionObserver());
+            });
+        } catch (RuntimeException e) {
+            peer.close();
+            throw e;
         }
-
-        peers.put(sessionId, new PeerEntry(pc, channel, extraChannels));
-        AtomicBoolean offerSent = new AtomicBoolean(false);
-        pc.createOffer(new RTCOfferOptions(), new CreateSessionDescriptionObserver() {
-            @Override
-            public void onSuccess(RTCSessionDescription description) {
-                pc.setLocalDescription(description, noopSetObserver("client local offer"));
-                gatheringDone.completeOnTimeout(null, 1500, TimeUnit.MILLISECONDS)
-                    .thenRun(() -> {
-                        if (!offerSent.compareAndSet(false, true)) {
-                            return;
-                        }
-                        RTCSessionDescription localDesc = pc.getLocalDescription();
-                        String sdp = localDesc != null ? localDesc.sdp : description.sdp;
-                        signaling.sendClientMessage(hostProfileId, P2pSignalMessage.offer(sessionId, sdp))
-                            .whenComplete((ignored, err) -> {
-                                if (err != null) {
-                                    future.completeExceptionally(err);
-                                    closePeer(sessionId);
-                                }
-                            });
-                    });
-            }
-
-            @Override
-            public void onFailure(String error) {
-                future.completeExceptionally(new IllegalStateException("Failed to create WebRTC offer: " + error));
-                closePeer(sessionId);
-            }
-        });
-        return future;
+        return peer;
     }
 
-    public void acceptClientOfferAsHost(
-        UUID guestPmid,
-        String sessionId,
-        String remoteSdp,
-        RTCIceServer turnServer,
-        SignalingClient signaling,
-        Consumer<RTCDataChannel> onChannelOpen
-    ) {
-        if (!isAvailable()) {
-            SculkLink.LOGGER.warn("Cannot accept WebRTC offer: native runtime unavailable");
-            return;
+    public Peer answer(String offerSdp, RTCIceServer turnServer, List<Integer> udpPorts, PeerEvents events) {
+        Map<String, Integer> expected = new HashMap<>();
+        expected.put(DATA_CHANNEL_LABEL, GAME_CHANNEL);
+        for (int port : udpPorts) {
+            expected.put(UDP_CHANNEL_PREFIX + port, port);
         }
-        CompletableFuture<Void> gatheringDone = new CompletableFuture<>();
-        RTCPeerConnection pc = createPeerConnection(guestPmid, sessionId, turnServer, channel -> {
-            if (channel.getState() == RTCDataChannelState.OPEN) {
-                onChannelOpen.accept(channel);
-                return;
-            }
-            channel.registerObserver(new RTCDataChannelObserver() {
-                @Override
-                public void onBufferedAmountChange(long previousAmount) {
-                }
-
-                @Override
-                public void onStateChange() {
-                    if (channel.getState() == RTCDataChannelState.OPEN) {
-                        onChannelOpen.accept(channel);
-                    }
-                }
-
-                @Override
-                public void onMessage(RTCDataChannelBuffer buffer) {
-                }
-            });
-        }, gatheringDone);
-
-        peers.put(sessionId, new PeerEntry(pc, null, List.of()));
-        AtomicBoolean answerSent = new AtomicBoolean(false);
-        RTCSessionDescription offer = new RTCSessionDescription(RTCSdpType.OFFER, remoteSdp);
-        pc.setRemoteDescription(offer, new SetSessionDescriptionObserver() {
-            @Override
-            public void onSuccess() {
-                pc.createAnswer(new RTCAnswerOptions(), new CreateSessionDescriptionObserver() {
+        Peer peer = createPeer(turnServer, expected, events);
+        try {
+            peer.call(pc -> pc.setRemoteDescription(
+                new RTCSessionDescription(RTCSdpType.OFFER, offerSdp),
+                new SetSessionDescriptionObserver() {
                     @Override
-                    public void onSuccess(RTCSessionDescription answer) {
-                        pc.setLocalDescription(answer, noopSetObserver("host local answer"));
-                        gatheringDone.completeOnTimeout(null, 1500, TimeUnit.MILLISECONDS)
-                            .thenRun(() -> {
-                                if (!answerSent.compareAndSet(false, true)) {
-                                    return;
-                                }
-                                RTCSessionDescription localDesc = pc.getLocalDescription();
-                                String sdp = localDesc != null ? localDesc.sdp : answer.sdp;
-                                signaling.sendClientMessage(guestPmid, P2pSignalMessage.answer(sessionId, sdp))
-                                    .whenComplete((ignored, err) -> {
-                                        if (err != null) {
-                                            SculkLink.LOGGER.warn("Failed to send WebRTC answer: {}", err.getMessage());
-                                            closePeer(sessionId);
-                                        }
-                                    });
-                            });
+                    public void onSuccess() {
+                        peer.call(connection -> connection.createAnswer(new RTCAnswerOptions(), peer.localDescriptionObserver()));
                     }
 
                     @Override
                     public void onFailure(String error) {
-                        SculkLink.LOGGER.warn("Failed to create WebRTC answer: {}", error);
-                        closePeer(sessionId);
+                        peer.localSdp.completeExceptionally(new IllegalStateException("Could not apply the WebRTC offer"));
                     }
-                });
-            }
-
-            @Override
-            public void onFailure(String error) {
-                SculkLink.LOGGER.warn("Failed to set remote WebRTC offer: {}", error);
-                closePeer(sessionId);
-            }
-        });
-    }
-
-    public void handleRemoteAnswer(String sessionId, String answerSdp) {
-        PeerEntry entry = peers.get(sessionId);
-        if (entry == null) {
-            return;
+                }));
+        } catch (RuntimeException e) {
+            peer.close();
+            throw e;
         }
-        RTCSessionDescription answer = new RTCSessionDescription(RTCSdpType.ANSWER, answerSdp);
-        entry.connection().setRemoteDescription(answer, noopSetObserver("client remote answer"));
+        return peer;
     }
 
-    public void handleRemoteIceCandidate(String sessionId, String candidate, String sdpMid, int sdpMLineIndex) {
-        PeerEntry entry = peers.get(sessionId);
-        if (entry == null || candidate == null) {
-            return;
+    private Peer createPeer(RTCIceServer turnServer, Map<String, Integer> expectedChannels, PeerEvents events) {
+        if (!isAvailable()) {
+            throw new IllegalStateException("WebRTC native runtime unavailable");
         }
-        entry.connection().addIceCandidate(new RTCIceCandidate(sdpMid != null ? sdpMid : "0", sdpMLineIndex, candidate));
-    }
-
-    public void closePeer(String sessionId) {
-        PeerEntry entry = peers.remove(sessionId);
-        if (entry != null) {
-            for (RTCDataChannel extra : entry.extraChannels()) {
-                try {
-                    extra.close();
-                } catch (RuntimeException e) {
-                    SculkLink.LOGGER.debug("Error closing extra WebRTC channel for {}: {}", sessionId, e.getMessage());
-                }
-            }
-            try {
-                if (entry.channel() != null) {
-                    entry.channel().close();
-                }
-            } catch (RuntimeException e) {
-                SculkLink.LOGGER.debug("Error closing WebRTC data channel for {}: {}", sessionId, e.getMessage());
-            }
-            try {
-                entry.connection().close();
-            } catch (RuntimeException e) {
-                SculkLink.LOGGER.debug("Error closing WebRTC peer connection for {}: {}", sessionId, e.getMessage());
-            }
-        }
-    }
-
-    public void closeAllPeers() {
-        for (String id : List.copyOf(peers.keySet())) {
-            closePeer(id);
-        }
-    }
-
-    private RTCPeerConnection createPeerConnection(
-        UUID remoteProfileId,
-        String sessionId,
-        RTCIceServer turnServer,
-        Consumer<RTCDataChannel> onIncomingChannel,
-        CompletableFuture<Void> gatheringDone
-    ) {
         RTCConfiguration config = new RTCConfiguration();
         config.iceTransportPolicy = RTCIceTransportPolicy.ALL;
         if (turnServer != null) {
@@ -331,53 +154,37 @@ public final class WebRtcPeerManager implements AutoCloseable {
             server.urls.add(stun);
             config.iceServers.add(server);
         }
-        return factory.createPeerConnection(config, new PeerConnectionObserver() {
-            @Override
-            public void onIceCandidate(RTCIceCandidate candidate) {
-                // Candidates are bundled into the local SDP and sent once gathering completes.
+        Peer peer = new Peer(expectedChannels, events);
+        synchronized (this) {
+            if (closed || factory == null) {
+                throw new IllegalStateException("WebRTC is shut down");
             }
-
-            @Override
-            public void onIceGatheringChange(RTCIceGatheringState state) {
-                if (state == RTCIceGatheringState.COMPLETE) {
-                    gatheringDone.complete(null);
-                }
-            }
-
-            @Override
-            public void onDataChannel(RTCDataChannel dataChannel) {
-                if (onIncomingChannel != null) {
-                    onIncomingChannel.accept(dataChannel);
-                }
-            }
-
-            @Override
-            public void onConnectionChange(RTCPeerConnectionState state) {
-                if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) {
-                    closePeer(sessionId);
-                }
-            }
-        });
-    }
-
-    private static SetSessionDescriptionObserver noopSetObserver(String label) {
-        return new SetSessionDescriptionObserver() {
-            @Override
-            public void onSuccess() {
-            }
-
-            @Override
-            public void onFailure(String error) {
-                SculkLink.LOGGER.warn("WebRTC setDescription failed ({}): {}", label, error);
-            }
-        };
+            peer.attach(factory.createPeerConnection(config, peer.observer()));
+            peers.add(peer);
+        }
+        return peer;
     }
 
     @Override
     public void close() {
-        closeAllPeers();
-        PeerConnectionFactory f = factory;
-        factory = null;
+        PeerConnectionFactory f;
+        synchronized (this) {
+            closed = true;
+            f = factory;
+            factory = null;
+        }
+        for (Peer peer : List.copyOf(peers)) {
+            peer.close();
+        }
+        releaseExecutor.shutdown();
+        try {
+            if (!releaseExecutor.awaitTermination(2, TimeUnit.SECONDS)) {
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
         if (f != null) {
             try {
                 f.dispose();
@@ -387,6 +194,218 @@ public final class WebRtcPeerManager implements AutoCloseable {
         }
     }
 
-    private record PeerEntry(RTCPeerConnection connection, RTCDataChannel channel, List<RTCDataChannel> extraChannels) {
+    public final class Peer implements AutoCloseable {
+        private final PeerEvents events;
+        private final CompletableFuture<String> localSdp = new CompletableFuture<>();
+        private final CompletableFuture<Void> gatheringDone = new CompletableFuture<>();
+        private final AtomicBoolean answerApplied = new AtomicBoolean();
+
+        // Guarded by this peer's monitor.
+        private final Map<String, Integer> expectedChannels;
+        private final List<PeerChannel> channels = new ArrayList<>();
+        private boolean closed;
+
+        private volatile RTCPeerConnection connection;
+        private NativeGuard guard;
+
+        private Peer(Map<String, Integer> expectedChannels, PeerEvents events) {
+            this.expectedChannels = new HashMap<>(expectedChannels);
+            this.events = events;
+        }
+
+        private void attach(RTCPeerConnection pc) {
+            connection = pc;
+            guard = new NativeGuard(releaseExecutor, () -> {
+                try {
+                    pc.close();
+                } catch (RuntimeException e) {
+                    SculkLink.LOGGER.debug("Error closing a WebRTC peer connection: {}", e.getMessage());
+                }
+            });
+        }
+
+        private void call(Consumer<RTCPeerConnection> action) {
+            if (guard.enter()) {
+                try {
+                    action.accept(connection);
+                } finally {
+                    guard.exit();
+                }
+            }
+        }
+
+        public CompletableFuture<String> localDescription() {
+            return localSdp;
+        }
+
+        public void applyAnswer(String sdp) {
+            if (!answerApplied.compareAndSet(false, true)) {
+                return;
+            }
+            call(pc -> pc.setRemoteDescription(new RTCSessionDescription(RTCSdpType.ANSWER, sdp), new SetSessionDescriptionObserver() {
+                @Override
+                public void onSuccess() {
+                }
+
+                @Override
+                public void onFailure(String error) {
+                    SculkLink.LOGGER.warn("Could not apply the WebRTC answer");
+                    notifyFailed();
+                }
+            }));
+        }
+
+        @Override
+        public void close() {
+            List<PeerChannel> owned;
+            synchronized (this) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                owned = List.copyOf(channels);
+                channels.clear();
+            }
+            peers.remove(this);
+            localSdp.completeExceptionally(new IllegalStateException("The peer closed"));
+            // The release executor runs in order: channels first, then the connection.
+            owned.forEach(PeerChannel::dispose);
+            guard.release();
+        }
+
+        private synchronized boolean isClosed() {
+            return closed;
+        }
+
+        private void notifyFailed() {
+            if (!isClosed()) {
+                events.onFailed();
+            }
+        }
+
+        private PeerChannel own(RTCDataChannel dataChannel) {
+            PeerChannel channel = new PeerChannel(dataChannel, releaseExecutor);
+            synchronized (this) {
+                if (!closed) {
+                    channels.add(channel);
+                    return channel;
+                }
+            }
+            channel.dispose();
+            return null;
+        }
+
+        private void createChannel(RTCPeerConnection pc, String label, int udpPort) {
+            RTCDataChannelInit init = new RTCDataChannelInit();
+            if (udpPort == GAME_CHANNEL) {
+                init.ordered = true;
+            } else {
+                init.ordered = false;
+                init.maxRetransmits = 0;
+            }
+            PeerChannel channel = own(pc.createDataChannel(label, init));
+            if (channel != null) {
+                awaitOpen(channel, udpPort);
+            }
+        }
+
+        private void awaitOpen(PeerChannel channel, int udpPort) {
+            AtomicBoolean opened = new AtomicBoolean();
+            Runnable check = () -> {
+                if (!isClosed() && channel.state() == RTCDataChannelState.OPEN && opened.compareAndSet(false, true)) {
+                    events.onChannelOpen(udpPort, channel);
+                }
+            };
+            channel.register(new RTCDataChannelObserver() {
+                @Override
+                public void onBufferedAmountChange(long previousAmount) {
+                }
+
+                @Override
+                public void onStateChange() {
+                    check.run();
+                }
+
+                @Override
+                public void onMessage(RTCDataChannelBuffer buffer) {
+                }
+            });
+            check.run();
+        }
+
+        // Check an incoming channel before any socket opens for it.
+        private void onRemoteChannel(RTCDataChannel dataChannel) {
+            String label = dataChannel.getLabel();
+            Integer udpPort;
+            synchronized (this) {
+                udpPort = expectedChannels.remove(label);
+            }
+            if (udpPort == null) {
+                SculkLink.LOGGER.debug("Rejecting an unexpected or repeated WebRTC data channel");
+                new PeerChannel(dataChannel, releaseExecutor).dispose();
+                return;
+            }
+            PeerChannel channel = own(dataChannel);
+            if (channel != null) {
+                awaitOpen(channel, udpPort);
+            }
+        }
+
+        private CreateSessionDescriptionObserver localDescriptionObserver() {
+            return new CreateSessionDescriptionObserver() {
+                @Override
+                public void onSuccess(RTCSessionDescription description) {
+                    call(pc -> pc.setLocalDescription(description, new SetSessionDescriptionObserver() {
+                        @Override
+                        public void onSuccess() {
+                        }
+
+                        @Override
+                        public void onFailure(String error) {
+                            localSdp.completeExceptionally(new IllegalStateException("Could not apply the local description"));
+                        }
+                    }));
+                    gatheringDone.completeOnTimeout(null, GATHERING_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .thenRun(() -> call(pc -> {
+                            RTCSessionDescription local = pc.getLocalDescription();
+                            String sdp = local != null ? local.sdp : description.sdp;
+                            localSdp.complete(SdpLimiter.limit(sdp, SealedPayload.MAX_SDP_CHARS));
+                        }));
+                }
+
+                @Override
+                public void onFailure(String error) {
+                    localSdp.completeExceptionally(new IllegalStateException("Could not create a WebRTC description"));
+                }
+            };
+        }
+
+        private PeerConnectionObserver observer() {
+            return new PeerConnectionObserver() {
+                @Override
+                public void onIceCandidate(RTCIceCandidate candidate) {
+                    // Candidates are bundled into the local description.
+                }
+
+                @Override
+                public void onIceGatheringChange(RTCIceGatheringState state) {
+                    if (state == RTCIceGatheringState.COMPLETE) {
+                        gatheringDone.complete(null);
+                    }
+                }
+
+                @Override
+                public void onDataChannel(RTCDataChannel dataChannel) {
+                    onRemoteChannel(dataChannel);
+                }
+
+                @Override
+                public void onConnectionChange(RTCPeerConnectionState state) {
+                    if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) {
+                        notifyFailed();
+                    }
+                }
+            };
+        }
     }
 }

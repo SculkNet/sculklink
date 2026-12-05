@@ -9,14 +9,13 @@ import net.sculknet.sculklink.mojang.FriendModels.FriendDto;
 import net.sculknet.sculklink.mojang.FriendModels.FriendUpdate;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatusDto;
-import net.sculknet.sculklink.signaling.P2pSignalMessage;
+import net.sculknet.sculklink.signaling.PeerMessage;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Consumer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -165,20 +164,29 @@ public final class FriendsManager implements AutoCloseable {
         return presenceMap.get(profileId);
     }
 
-    public void forEachAnnouncementTarget(AccessPolicy policy, Consumer<UUID> sender) {
+    public List<UUID> announcementTargets(AccessPolicy policy) {
+        List<UUID> targets = new java.util.ArrayList<>();
         if (policy == null) {
-            return;
+            return targets;
         }
         for (PresenceStatusDto dto : presenceMap.values()) {
             UUID profileId = dto.profileId();
             if (profileId != null && dto.status() != PresenceStatus.OFFLINE && isFriend(profileId) && policyAllows(policy, profileId)) {
-                sender.accept(profileId);
+                targets.add(profileId);
             }
         }
+        return targets;
     }
 
     public void broadcastHostOffline(AccessPolicy policy) {
-        forEachAnnouncementTarget(policy, profileId -> signalingClient.sendClientMessage(profileId, P2pSignalMessage.hostOffline()));
+        List<UUID> targets = announcementTargets(policy);
+        if (!targets.isEmpty()) {
+            signalingClient.sendClientMessage(targets, new PeerMessage.HostOffline()).whenComplete((sent, err) -> {
+                if (err != null) {
+                    SculkLink.LOGGER.debug("Could not announce that hosting stopped: {}", err.getMessage());
+                }
+            });
+        }
     }
 
     private static boolean policyAllows(AccessPolicy policy, UUID profileId) {
@@ -222,17 +230,16 @@ public final class FriendsManager implements AutoCloseable {
         return status == PresenceStatus.PLAYING_OFFLINE || status == PresenceStatus.PLAYING_HOSTED_SERVER;
     }
 
-    private void onPeerHostSignal(UUID fromProfileId, P2pSignalMessage signal) {
-        if (fromProfileId == null || signal == null) {
-            return;
-        }
-        if (signal.type() != P2pSignalMessage.Type.HOST_ONLINE && signal.type() != P2pSignalMessage.Type.HOST_OFFLINE) {
+    // Announcements only. The discovery that sent a query checks its replies.
+    private void onPeerHostSignal(UUID fromProfileId, PeerMessage message) {
+        boolean online = message instanceof PeerMessage.HostOnline announcement && announcement.qid() == null;
+        if (!online && !(message instanceof PeerMessage.HostOffline)) {
             return;
         }
         if (!isFriend(fromProfileId)) {
             return;
         }
-        if (signal.type() == P2pSignalMessage.Type.HOST_ONLINE) {
+        if (online) {
             if (signaledHostingProfiles.add(fromProfileId)) {
                 SculkLink.LOGGER.info("Friend {} signaled active P2P host", fromProfileId);
                 notifyChanged();

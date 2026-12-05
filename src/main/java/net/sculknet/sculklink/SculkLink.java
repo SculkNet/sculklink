@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -88,8 +89,8 @@ public final class SculkLink {
         hostSession = new P2pHostSession(signalingClient, upnpPortMapper, webRtcPeerManager);
         hostSession.addSessionListener(new P2pHostSession.HostSessionListener() {
             @Override
-            public void onHostReady(AccessPolicy policy, Consumer<UUID> announcer) {
-                friendsManager.forEachAnnouncementTarget(policy, announcer);
+            public void onHostReady(AccessPolicy policy, Consumer<Collection<UUID>> announcer) {
+                announcer.accept(friendsManager.announcementTargets(policy));
                 friendsManager.setLocalStatus(policy == friendsAccessPolicy
                     ? PresenceStatus.PLAYING_HOSTED_SERVER
                     : PresenceStatus.PLAYING_OFFLINE);

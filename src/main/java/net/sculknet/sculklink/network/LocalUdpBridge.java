@@ -1,10 +1,10 @@
 package net.sculknet.sculklink.network;
 
-import dev.onvoid.webrtc.RTCDataChannel;
 import dev.onvoid.webrtc.RTCDataChannelBuffer;
 import dev.onvoid.webrtc.RTCDataChannelObserver;
 import dev.onvoid.webrtc.RTCDataChannelState;
 import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.transport.PeerChannel;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -16,14 +16,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LocalUdpBridge implements AutoCloseable {
     private static final int MAX_DATAGRAM_BYTES = 4096;
 
-    private final RTCDataChannel channel;
+    private final PeerChannel channel;
     private final DatagramSocket socket;
     private final InetAddress loopback;
     private final int fixedTargetPort;
     private volatile int dynamicTargetPort = -1;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    private LocalUdpBridge(RTCDataChannel channel, DatagramSocket socket, InetAddress loopback, int fixedTargetPort) {
+    private LocalUdpBridge(PeerChannel channel, DatagramSocket socket, InetAddress loopback, int fixedTargetPort) {
         this.channel = channel;
         this.socket = socket;
         this.loopback = loopback;
@@ -37,7 +37,7 @@ public final class LocalUdpBridge implements AutoCloseable {
     /**
      * Host side: forwards datagrams between the WebRTC channel and 127.0.0.1:localServerPort.
      */
-    public static LocalUdpBridge attachToLocalServer(RTCDataChannel channel, int localServerPort) throws IOException {
+    public static LocalUdpBridge attachToLocalServer(PeerChannel channel, int localServerPort) throws IOException {
         InetAddress loopback = ipv4Loopback();
         DatagramSocket sock = new DatagramSocket(0, loopback);
         LocalUdpBridge bridge = new LocalUdpBridge(channel, sock, loopback, localServerPort);
@@ -46,7 +46,7 @@ public final class LocalUdpBridge implements AutoCloseable {
     }
 
     /** Does not forward until {@link #startForwarding()} is called. */
-    public static LocalUdpBridge prepareForLocalServer(RTCDataChannel channel, int localServerPort) throws IOException {
+    public static LocalUdpBridge prepareForLocalServer(PeerChannel channel, int localServerPort) throws IOException {
         InetAddress loopback = ipv4Loopback();
         DatagramSocket sock = new DatagramSocket(0, loopback);
         return new LocalUdpBridge(channel, sock, loopback, localServerPort);
@@ -62,7 +62,7 @@ public final class LocalUdpBridge implements AutoCloseable {
      * Client side: binds 127.0.0.1:localListenPort so local mods (e.g. Simple Voice Chat)
      * can send UDP datagrams to 127.0.0.1:localListenPort and receive replies over WebRTC.
      */
-    public static LocalUdpBridge listenForLocalClient(RTCDataChannel channel, int localListenPort) throws IOException {
+    public static LocalUdpBridge listenForLocalClient(PeerChannel channel, int localListenPort) throws IOException {
         InetAddress loopback = ipv4Loopback();
         DatagramSocket sock = new DatagramSocket(localListenPort, loopback);
         LocalUdpBridge bridge = new LocalUdpBridge(channel, sock, loopback, -1);
@@ -71,14 +71,14 @@ public final class LocalUdpBridge implements AutoCloseable {
     }
 
     private void start() {
-        channel.registerObserver(new RTCDataChannelObserver() {
+        channel.register(new RTCDataChannelObserver() {
             @Override
             public void onBufferedAmountChange(long previousAmount) {
             }
 
             @Override
             public void onStateChange() {
-                RTCDataChannelState state = channel.getState();
+                RTCDataChannelState state = channel.state();
                 if (state == RTCDataChannelState.CLOSING || state == RTCDataChannelState.CLOSED) {
                     close();
                 }
@@ -128,7 +128,7 @@ public final class LocalUdpBridge implements AutoCloseable {
                 if (fixedTargetPort < 0) {
                     dynamicTargetPort = packet.getPort();
                 }
-                if (channel.getState() != RTCDataChannelState.OPEN) {
+                if (channel.state() != RTCDataChannelState.OPEN) {
                     continue;
                 }
                 int len = packet.getLength();
@@ -160,7 +160,7 @@ public final class LocalUdpBridge implements AutoCloseable {
             SculkLink.LOGGER.debug("Error closing UDP bridge socket: {}", e.getMessage());
         }
         try {
-            if (channel.getState() != RTCDataChannelState.CLOSED) {
+            if (channel.state() != RTCDataChannelState.CLOSED) {
                 channel.close();
             }
         } catch (RuntimeException e) {

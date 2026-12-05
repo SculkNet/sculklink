@@ -2,10 +2,8 @@ package net.sculknet.sculklink.signaling;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
 import dev.onvoid.webrtc.RTCIceServer;
 import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.mojang.DiscoveryClient;
@@ -15,7 +13,6 @@ import net.sculknet.sculklink.mojang.FriendModels.FriendUpdateType;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatus;
 import net.sculknet.sculklink.mojang.FriendModels.PresenceStatusDto;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
-import net.minecraft.client.Minecraft;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -24,12 +21,11 @@ import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,18 +44,19 @@ public final class SignalingClient implements AutoCloseable {
     private static final String METHOD_PONG = "System_Pong_v1_0";
     private static final String METHOD_PRESENCE_UPDATED = "Java_PresenceUpdated_v1_0";
     private static final String METHOD_FRIENDS_UPDATED = "Java_FriendsUpdated_v1_0";
-    private static final String METHOD_SEND_CLIENT_MSG = "Signaling_SendClientMessage_v1_0";
     private static final String METHOD_RECEIVE_MESSAGE = "Signaling_ReceiveMessage_v1_0";
 
     private static final long INITIAL_RECONNECT_MS = 2_000L;
     private static final long MAX_RECONNECT_MS = 60_000L;
+    private static final Duration TURN_CACHE = Duration.ofMinutes(50);
+    private static final int MAX_TURN_URLS = 8;
 
     private final HttpClient httpClient;
     private final DiscoveryClient discovery;
     private final Supplier<String> tokenSupplier;
     private final Supplier<UUID> localProfileIdSupplier;
-    private final ServerlessSignalRelay serverlessRelay;
-    private final Supplier<String> relayUrlSupplier;
+    private final ProfileIdentity identity;
+    private final RelayClient relay;
     private final String sessionId = UUID.randomUUID().toString();
     private final String requestId = UUID.randomUUID().toString();
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -70,8 +67,7 @@ public final class SignalingClient implements AutoCloseable {
 
     private final List<Consumer<PresenceStatusDto>> presenceListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<FriendUpdate>> friendListeners = new CopyOnWriteArrayList<>();
-    private final List<BiConsumer<UUID, P2pSignalMessage>> peerSignalListeners = new CopyOnWriteArrayList<>();
-    private final Map<String, CompletableFuture<JsonElement>> pendingRequests = new ConcurrentHashMap<>();
+    private final List<BiConsumer<UUID, PeerMessage>> peerSignalListeners = new CopyOnWriteArrayList<>();
 
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff(executor, INITIAL_RECONNECT_MS, MAX_RECONNECT_MS);
 
@@ -93,14 +89,19 @@ public final class SignalingClient implements AutoCloseable {
         this.discovery = discovery;
         this.tokenSupplier = tokenSupplier;
         this.localProfileIdSupplier = localProfileIdSupplier;
-        this.relayUrlSupplier = relayUrlSupplier;
-        this.serverlessRelay = new ServerlessSignalRelay(
+        this.identity = new ProfileIdentity(localProfileIdSupplier);
+        this.relay = new RelayClient(
             httpClient,
             relayUrlSupplier,
             localProfileIdSupplier,
-            (fromProfileId, msg) -> {
-                for (BiConsumer<UUID, P2pSignalMessage> listener : peerSignalListeners) {
-                    listener.accept(fromProfileId, msg);
+            identity,
+            (fromProfileId, message) -> {
+                for (BiConsumer<UUID, PeerMessage> listener : peerSignalListeners) {
+                    try {
+                        listener.accept(fromProfileId, message);
+                    } catch (RuntimeException e) {
+                        SculkLink.LOGGER.warn("Failed to process a peer message", e);
+                    }
                 }
             }
         );
@@ -114,7 +115,7 @@ public final class SignalingClient implements AutoCloseable {
         friendListeners.add(listener);
     }
 
-    public void addPeerSignalListener(BiConsumer<UUID, P2pSignalMessage> listener) {
+    public void addPeerSignalListener(BiConsumer<UUID, PeerMessage> listener) {
         peerSignalListeners.add(listener);
     }
 
@@ -131,23 +132,23 @@ public final class SignalingClient implements AutoCloseable {
     }
 
     public CompletableFuture<Void> acquireRelay(String lease) {
-        return serverlessRelay.acquire(lease);
+        return relay.acquire(lease);
     }
 
     public void releaseRelay(String lease) {
-        serverlessRelay.release(lease);
+        relay.release(lease);
     }
 
-    public CompletableFuture<Void> sendClientMessage(UUID targetProfileId, P2pSignalMessage message) {
-        return serverlessRelay.send(targetProfileId, message);
+    public CompletableFuture<Void> sendClientMessage(UUID targetProfileId, PeerMessage message) {
+        return relay.send(List.of(targetProfileId), message);
     }
 
-    public void registerSessionKey(String sessionId, byte[] aesKey) {
-        serverlessRelay.registerSessionKey(sessionId, aesKey);
+    public CompletableFuture<Void> sendClientMessage(Collection<UUID> targetProfileIds, PeerMessage message) {
+        return relay.send(targetProfileIds, message);
     }
 
-    public void clearSessionKey(String sessionId) {
-        serverlessRelay.clearSessionKey(sessionId);
+    public ProfileIdentity identity() {
+        return identity;
     }
 
     public HttpClient getHttpClient() {
@@ -164,67 +165,37 @@ public final class SignalingClient implements AutoCloseable {
 
     public CompletableFuture<RTCIceServer> requestTurnAuth() {
         CachedTurn cached = cachedTurn;
-        if (cached != null && Instant.now().isBefore(cached.expiresAt().minusSeconds(60))) {
+        UUID profileId = localProfileIdSupplier.get();
+        if (cached != null && cached.profileId().equals(profileId) && Instant.now().isBefore(cached.expiresAt())) {
             return CompletableFuture.completedFuture(cached.iceServer());
         }
-        try {
-            String base = relayUrlSupplier.get().replaceAll("/+$", "");
-            URI relay = URI.create(base);
-            if (!"https".equalsIgnoreCase(relay.getScheme()) || relay.getHost() == null) {
-                throw new IllegalStateException("TURN authentication requires an HTTPS relay URL");
+        return relay.turnServers().thenApply(servers -> {
+            for (JsonElement element : servers) {
+                JsonObject server = element.getAsJsonObject();
+                if (!server.has("username") || !server.has("credential")) continue;
+                RTCIceServer ice = new RTCIceServer();
+                ice.username = server.get("username").getAsString();
+                ice.password = server.get("credential").getAsString();
+                JsonElement urls = server.get("urls");
+                for (JsonElement url : urls.isJsonArray() ? urls.getAsJsonArray() : singleton(urls)) {
+                    String value = url.getAsString();
+                    if (ice.urls.size() < MAX_TURN_URLS && (value.startsWith("turn:") || value.startsWith("turns:"))) {
+                        ice.urls.add(value);
+                    }
+                }
+                if (!ice.urls.isEmpty()) {
+                    cachedTurn = new CachedTurn(profileId, ice, Instant.now().plus(TURN_CACHE));
+                    return ice;
+                }
             }
-            String username = Minecraft.getInstance().getUser().getName();
-            HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/turn-challenge"))
-                .timeout(Duration.ofSeconds(10))
-                .POST(HttpRequest.BodyPublishers.noBody())
-                .build();
-            return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenCompose(response -> {
-                    if (response.statusCode() != 200) {
-                        throw new IllegalStateException("TURN challenge endpoint returned HTTP " + response.statusCode());
-                    }
-                    String challenge = JsonParser.parseString(response.body()).getAsJsonObject().get("challenge").getAsString();
-                    if (!challenge.matches("[0-9a-f]{32}")) {
-                        throw new IllegalStateException("Invalid TURN challenge");
-                    }
-                    return P2pSessionCrypto.submitMojangJoinProof(httpClient, tokenSupplier.get(), localProfileIdSupplier.get(), challenge)
-                        .thenCompose(ignored -> {
-                            JsonObject body = new JsonObject();
-                            body.addProperty("challenge", challenge);
-                            body.addProperty("username", username);
-                            HttpRequest credentials = HttpRequest.newBuilder(URI.create(base + "/turn-credentials"))
-                                .timeout(Duration.ofSeconds(15))
-                                .header("Content-Type", "application/json")
-                                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                                .build();
-                            return httpClient.sendAsync(credentials, HttpResponse.BodyHandlers.ofString());
-                        });
-                })
-                .thenApply(response -> {
-                    if (response.statusCode() != 200) {
-                        throw new IllegalStateException("TURN credential endpoint returned HTTP " + response.statusCode());
-                    }
-                    JsonArray servers = JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonArray("iceServers");
-                    for (JsonElement element : servers) {
-                        JsonObject server = element.getAsJsonObject();
-                        if (!server.has("username") || !server.has("credential")) continue;
-                        RTCIceServer ice = new RTCIceServer();
-                        ice.username = server.get("username").getAsString();
-                        ice.password = server.get("credential").getAsString();
-                        for (JsonElement url : server.getAsJsonArray("urls")) {
-                            String value = url.getAsString();
-                            if (value.startsWith("turn:") || value.startsWith("turns:")) ice.urls.add(value);
-                        }
-                        if (!ice.urls.isEmpty()) {
-                            cachedTurn = new CachedTurn(ice, Instant.now().plusSeconds(82800));
-                            return ice;
-                        }
-                    }
-                    throw new IllegalStateException("TURN credential response has no TURN servers");
-                });
-        } catch (Exception e) {
-            return CompletableFuture.failedFuture(e);
-        }
+            throw new IllegalStateException("TURN credential response has no TURN servers");
+        });
+    }
+
+    private static JsonArray singleton(JsonElement element) {
+        JsonArray array = new JsonArray();
+        array.add(element);
+        return array;
     }
 
     private void connectInternal() {
@@ -336,28 +307,6 @@ public final class SignalingClient implements AutoCloseable {
         return ws.sendText(envelope.toString(), true).thenApply(ignored -> null);
     }
 
-    private CompletableFuture<JsonElement> sendRequest(WebSocket ws, String method, JsonElement params) {
-        String id = UUID.randomUUID().toString();
-        CompletableFuture<JsonElement> future = new CompletableFuture<>();
-        pendingRequests.put(id, future);
-        future.orTimeout(10, TimeUnit.SECONDS).whenComplete((res, err) -> pendingRequests.remove(id));
-
-        JsonObject envelope = new JsonObject();
-        envelope.addProperty("jsonrpc", "2.0");
-        envelope.addProperty("id", id);
-        envelope.addProperty("method", method);
-        if (params != null) {
-            envelope.add("params", params);
-        }
-        ws.sendText(envelope.toString(), true).whenComplete((ignored, err) -> {
-            if (err != null) {
-                pendingRequests.remove(id);
-                future.completeExceptionally(err);
-            }
-        });
-        return future;
-    }
-
     private void sendResult(WebSocket ws, JsonElement id, JsonElement result) {
         JsonObject envelope = new JsonObject();
         envelope.addProperty("jsonrpc", "2.0");
@@ -374,22 +323,8 @@ public final class SignalingClient implements AutoCloseable {
             }
             JsonObject msg = parsed.getAsJsonObject();
 
-            if (!msg.has("method") && msg.has("id") && msg.get("id").isJsonPrimitive()) {
-                String respId = msg.get("id").getAsString();
-                CompletableFuture<JsonElement> pending = pendingRequests.remove(respId);
-                if (msg.has("error") && msg.get("error").isJsonObject()) {
-                    String errText = msg.get("error").toString();
-                    if (errText.contains("-32601")) {
-                        SculkLink.LOGGER.debug("Mojang signaling JSON-RPC method unavailable: {}", errText);
-                    } else {
-                        SculkLink.LOGGER.warn("Mojang signaling JSON-RPC error: {}", errText);
-                    }
-                    if (pending != null) {
-                        pending.completeExceptionally(new IllegalStateException(errText));
-                    }
-                } else if (pending != null) {
-                    pending.complete(msg.has("result") ? msg.get("result") : JsonNull.INSTANCE);
-                }
+            if (!msg.has("method") && msg.has("error") && msg.get("error").isJsonObject()) {
+                SculkLink.LOGGER.debug("Mojang signaling returned a JSON-RPC error");
                 return;
             }
 
@@ -442,28 +377,8 @@ public final class SignalingClient implements AutoCloseable {
                         }
                     }
                 }
+                // Peer messages use only the SculkLink relay. Acknowledge and ignore this one.
                 case METHOD_RECEIVE_MESSAGE -> {
-                    JsonObject first = unwrapParamsObject(params);
-                    if (id != null && !id.isJsonNull()) {
-                        sendResult(ws, id, new JsonObject());
-                    }
-                    if (first != null && first.has("From") && first.has("Message")) {
-                        UUID fromPmid = FriendsApiClient.parseUuid(first.get("From"));
-                        String innerJson = first.get("Message").getAsString();
-                        JsonElement inner = JsonParser.parseString(innerJson);
-                        if (fromPmid != null && inner.isJsonObject()) {
-                            JsonObject innerObj = inner.getAsJsonObject();
-                            if (innerObj.has("type")) {
-                                P2pSignalMessage signal = P2pSignalMessage.fromJson(innerObj);
-                                for (BiConsumer<UUID, P2pSignalMessage> listener : peerSignalListeners) {
-                                    listener.accept(fromPmid, signal);
-                                }
-                            } else {
-                                SculkLink.LOGGER.warn("Signaling service envelope from {}: {}", fromPmid, innerJson);
-                            }
-                        }
-                    }
-                    return;
                 }
                 default -> SculkLink.LOGGER.debug("Ignoring unknown signaling method: {}", method);
             }
@@ -472,7 +387,7 @@ public final class SignalingClient implements AutoCloseable {
                 sendResult(ws, id, new JsonObject());
             }
         } catch (Exception e) {
-            SculkLink.LOGGER.warn("Failed to process signaling message", e);
+            SculkLink.LOGGER.warn("Failed to process a Mojang signaling message: {}", e.getClass().getSimpleName());
         }
     }
 
@@ -511,7 +426,7 @@ public final class SignalingClient implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        serverlessRelay.close();
+        relay.close();
         cancelPing();
         reconnectBackoff.cancel();
         WebSocket ws = webSocket;
@@ -526,7 +441,7 @@ public final class SignalingClient implements AutoCloseable {
         executor.shutdownNow();
     }
 
-    private record CachedTurn(RTCIceServer iceServer, Instant expiresAt) {
+    private record CachedTurn(UUID profileId, RTCIceServer iceServer, Instant expiresAt) {
     }
 
     private final class WsListener implements WebSocket.Listener {

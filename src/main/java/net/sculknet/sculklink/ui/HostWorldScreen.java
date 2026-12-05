@@ -24,8 +24,10 @@ import net.sculknet.sculklink.api.HostGameMode;
 import net.sculknet.sculklink.api.HostOptions;
 import net.sculknet.sculklink.api.HostStatus;
 import net.sculknet.sculklink.api.SculkLinkApi;
+import net.sculknet.sculklink.api.SculkLinkException;
 
 import java.util.Arrays;
+import java.util.concurrent.CompletionException;
 
 public final class HostWorldScreen extends Screen {
     private static final int PORT_LOWER_BOUND = 1024;
@@ -215,6 +217,10 @@ public final class HostWorldScreen extends Screen {
                         if (err != null) {
                             SculkLink.LOGGER.warn("Could not start SculkLink hosting: {}", err.getMessage());
                             sendChatMessage(Component.translatable("commands.publish.failed"));
+                            Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
+                            if (cause instanceof SculkLinkException) {
+                                sendChatMessage(Component.literal(cause.getMessage()));
+                            }
                             return;
                         }
                         sendChatMessage(Component.translatable(

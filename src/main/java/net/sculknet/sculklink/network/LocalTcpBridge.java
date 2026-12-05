@@ -1,10 +1,10 @@
 package net.sculknet.sculklink.network;
 
-import dev.onvoid.webrtc.RTCDataChannel;
 import dev.onvoid.webrtc.RTCDataChannelBuffer;
 import dev.onvoid.webrtc.RTCDataChannelObserver;
 import dev.onvoid.webrtc.RTCDataChannelState;
 import net.sculknet.sculklink.SculkLink;
+import net.sculknet.sculklink.transport.PeerChannel;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +20,7 @@ public final class LocalTcpBridge implements AutoCloseable {
     private static final int CHUNK_SIZE = 16 * 1024;
     private static final long MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 
-    private final RTCDataChannel channel;
+    private final PeerChannel channel;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicReference<Runnable> closeListener = new AtomicReference<>();
     private volatile ServerSocket serverSocket;
@@ -28,7 +28,7 @@ public final class LocalTcpBridge implements AutoCloseable {
     private volatile OutputStream tcpOut;
     private Thread pumpThread;
 
-    private LocalTcpBridge(RTCDataChannel channel) {
+    private LocalTcpBridge(PeerChannel channel) {
         this.channel = channel;
     }
 
@@ -36,7 +36,7 @@ public final class LocalTcpBridge implements AutoCloseable {
         return InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
     }
 
-    public static LocalTcpBridge attachToLocalServer(RTCDataChannel channel, int lanPort) throws IOException {
+    public static LocalTcpBridge attachToLocalServer(PeerChannel channel, int lanPort) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
         Socket socket = new Socket(ipv4Loopback(), lanPort);
         socket.setTcpNoDelay(true);
@@ -44,7 +44,7 @@ public final class LocalTcpBridge implements AutoCloseable {
         return bridge;
     }
 
-    public static LocalTcpBridge prepareForLocalServer(RTCDataChannel channel, int lanPort) throws IOException {
+    public static LocalTcpBridge prepareForLocalServer(PeerChannel channel, int lanPort) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
         Socket socket = new Socket(ipv4Loopback(), lanPort);
         socket.setTcpNoDelay(true);
@@ -60,7 +60,7 @@ public final class LocalTcpBridge implements AutoCloseable {
         startSocket(socket);
     }
 
-    public static LocalTcpBridge listenForLocalClient(RTCDataChannel channel) throws IOException {
+    public static LocalTcpBridge listenForLocalClient(PeerChannel channel) throws IOException {
         LocalTcpBridge bridge = new LocalTcpBridge(channel);
         ServerSocket listener = new ServerSocket(0, 4, ipv4Loopback());
         bridge.serverSocket = listener;
@@ -137,14 +137,14 @@ public final class LocalTcpBridge implements AutoCloseable {
     }
 
     private void registerChannelObserver() {
-        channel.registerObserver(new RTCDataChannelObserver() {
+        channel.register(new RTCDataChannelObserver() {
             @Override
             public void onBufferedAmountChange(long previousAmount) {
             }
 
             @Override
             public void onStateChange() {
-                RTCDataChannelState state = channel.getState();
+                RTCDataChannelState state = channel.state();
                 if (state == RTCDataChannelState.CLOSING || state == RTCDataChannelState.CLOSED) {
                     close();
                 }
@@ -180,10 +180,10 @@ public final class LocalTcpBridge implements AutoCloseable {
                 if (read == 0) {
                     continue;
                 }
-                while (!closed.get() && channel.getBufferedAmount() > MAX_BUFFERED_BYTES) {
+                while (!closed.get() && channel.bufferedAmount() > MAX_BUFFERED_BYTES) {
                     Thread.sleep(5);
                 }
-                if (closed.get() || channel.getState() != RTCDataChannelState.OPEN) {
+                if (closed.get() || channel.state() != RTCDataChannelState.OPEN) {
                     break;
                 }
                 ByteBuffer slice = ByteBuffer.allocateDirect(read);
@@ -224,7 +224,7 @@ public final class LocalTcpBridge implements AutoCloseable {
             SculkLink.LOGGER.debug("Error closing bridge server socket: {}", e.getMessage());
         }
         try {
-            if (channel.getState() != RTCDataChannelState.CLOSED) {
+            if (channel.state() != RTCDataChannelState.CLOSED) {
                 channel.close();
             }
         } catch (RuntimeException e) {

@@ -1,6 +1,6 @@
 package net.sculknet.sculklink.transport;
 
-import dev.onvoid.webrtc.RTCDataChannel;
+import dev.onvoid.webrtc.RTCIceServer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.util.HttpUtil;
@@ -16,14 +16,18 @@ import net.sculknet.sculklink.api.Registration;
 import net.sculknet.sculklink.api.SculkLinkException;
 import net.sculknet.sculklink.network.LocalTcpBridge;
 import net.sculknet.sculklink.network.LocalUdpBridge;
-import net.sculknet.sculklink.signaling.P2pSessionCrypto;
-import net.sculknet.sculklink.signaling.P2pSignalMessage;
+import net.sculknet.sculklink.signaling.Failures;
+import net.sculknet.sculklink.signaling.HandshakeCrypto;
+import net.sculknet.sculklink.signaling.PeerMessage;
+import net.sculknet.sculklink.signaling.ProfileIdentity;
+import net.sculknet.sculklink.signaling.SealedPayload;
+import net.sculknet.sculklink.signaling.SealedSession;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
 import java.security.KeyPair;
-import java.security.PublicKey;
-import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,17 +35,29 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** Callbacks must check that their session is still active before they change state. */
 public final class P2pHostSession {
-    private static final int MAX_PENDING_CHALLENGES = 16;
+    // Pending: challenges that wait for a proof, and proofs in check.
+    private static final int MAX_PENDING_PER_PROFILE = 2;
+    private static final int MAX_PENDING = 16;
+    private static final int MAX_ACCEPTED_PER_PROFILE = 2;
+    private static final int MAX_ACCEPTED = 8;
+    private static final int MAX_REMEMBERED_SIDS = 4096;
+    private static final long PROOF_TIMEOUT_SECONDS = 30;
+    private static final long OFFER_TIMEOUT_SECONDS = 30;
+    private static final long CONNECT_TIMEOUT_SECONDS = 60;
+    private static final long DRAIN_SECONDS = 1;
+    private static final String GAME_CLOSED = "the game connection closed";
 
     private final SignalingClient signalingClient;
     private final UpnpPortMapper upnpPortMapper;
@@ -53,6 +69,11 @@ public final class P2pHostSession {
     });
     private final ExecutorService eventExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "SculkLink-Host-Events");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService deadlineTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "SculkLink-Host-Deadlines");
         t.setDaemon(true);
         return t;
     });
@@ -68,7 +89,7 @@ public final class P2pHostSession {
 
     /** Called in order on one event thread. Stopped always follows ready for the same session. */
     public interface HostSessionListener {
-        void onHostReady(AccessPolicy policy, Consumer<UUID> announcer);
+        void onHostReady(AccessPolicy policy, Consumer<Collection<UUID>> announcer);
 
         void onHostStopped(AccessPolicy policy);
     }
@@ -142,6 +163,28 @@ public final class P2pHostSession {
             failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.ALREADY_HOSTING, "Online hosting is already starting or active"));
             return;
         }
+        // Check the identity first, so an account that cannot host does not publish the world.
+        signalingClient.identity().prepare().whenComplete((signer, err) -> ClientThread.post(() -> {
+            if (err != null) {
+                failLater(result, generation, server, Failures.toApiError(
+                    err, SculkLinkException.Reason.NOT_SIGNED_IN, "Could not load the Mojang profile key"));
+                return;
+            }
+            publishAndStart(options, policy, result, generation, server);
+        }));
+    }
+
+    private void publishAndStart(
+        HostOptions options, AccessPolicy policy, CompletableFuture<HostStatus> result, long generation, IntegratedServer server
+    ) {
+        if (stoppedSince(generation) || Minecraft.getInstance().getSingleplayerServer() != server) {
+            failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.STOPPED, "The world closed"));
+            return;
+        }
+        if (active != null) {
+            failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.ALREADY_HOSTING, "Online hosting is already starting or active"));
+            return;
+        }
         int port = server.isPublished() ? server.getPort() : (options.port() > 0 ? options.port() : HttpUtil.getAvailablePort());
         if (!server.isPublished()) {
             GameType gameType = options.gameMode().map(P2pHostSession::toGameType).orElse(server.getDefaultGameType());
@@ -172,7 +215,8 @@ public final class P2pHostSession {
         relayReady.whenComplete((ignored, err) -> {
             if (err != null) {
                 SculkLink.LOGGER.warn("SculkLink hosting could not reach the relay: {}", err.getMessage());
-                endSession(session, new SculkLinkException(SculkLinkException.Reason.SIGNALING_UNAVAILABLE, "Could not reach the SculkLink relay", err));
+                endSession(session, Failures.toApiError(
+                    err, SculkLinkException.Reason.SIGNALING_UNAVAILABLE, "Could not reach the SculkLink relay"));
                 return;
             }
             markReady(session);
@@ -255,7 +299,7 @@ public final class P2pHostSession {
         for (HostSessionListener listener : sessionListeners) {
             try {
                 if (ready) {
-                    listener.onHostReady(policy, profileId -> sendIfActive(session, profileId, P2pSignalMessage.hostOnline()));
+                    listener.onHostReady(policy, profileIds -> sendIfActive(session, profileIds, new PeerMessage.HostOnline(null)));
                 } else {
                     listener.onHostStopped(policy);
                 }
@@ -293,29 +337,11 @@ public final class P2pHostSession {
                 ClientThread.post(() -> session.startResult.completeExceptionally(failure));
             }
             upnpExecutor.execute(upnpPortMapper::unmapActive);
-            session.pendingChallenges.clear();
-            List<String> acceptedSessionIds = List.copyOf(session.acceptedSessions.keySet());
-            for (String sessionId : acceptedSessionIds) {
-                signalingClient.clearSessionKey(sessionId);
-            }
-            session.acceptedSessions.clear();
-            List<LocalTcpBridge> tcpBridges = List.copyOf(session.bridges);
-            session.bridges.clear();
-            List<LocalUdpBridge> udpBridges = List.copyOf(session.udpBridges);
-            session.udpBridges.clear();
             runOnEventThread(() -> notifySessionListeners(false, session));
-            runOnEventThread(() -> {
-                for (String sessionId : acceptedSessionIds) {
-                    webRtcPeerManager.closePeer(sessionId);
-                }
-                for (LocalTcpBridge bridge : tcpBridges) {
-                    bridge.close();
-                }
-                for (LocalUdpBridge udpBridge : udpBridges) {
-                    udpBridge.close();
-                }
-                SculkLink.LOGGER.info("SculkLink hosting stopped");
-            });
+            for (HostPeer peer : List.copyOf(session.peers.values())) {
+                dropPeer(session, peer, "hosting stopped");
+            }
+            runOnEventThread(() -> SculkLink.LOGGER.info("SculkLink hosting stopped"));
         }
         signalingClient.releaseRelay(session.relayLease());
     }
@@ -334,14 +360,20 @@ public final class P2pHostSession {
     }
 
     /** Session end takes the same lock, so an ended session cannot send. */
-    private boolean sendIfActive(ActiveSession session, UUID targetProfileId, P2pSignalMessage message) {
+    private void sendIfActive(ActiveSession session, Collection<UUID> targets, PeerMessage message) {
         synchronized (lock) {
-            if (!isLive(session)) {
-                return false;
+            if (isLive(session)) {
+                signalingClient.sendClientMessage(targets, message).whenComplete((sent, err) -> {
+                    if (err != null) {
+                        SculkLink.LOGGER.warn("Could not send a signaling message: {}", err.getMessage());
+                    }
+                });
             }
-            signalingClient.sendClientMessage(targetProfileId, message);
-            return true;
         }
+    }
+
+    private void sendIfActive(ActiveSession session, UUID target, PeerMessage message) {
+        sendIfActive(session, List.of(target), message);
     }
 
     /** Call while holding {@code lock}. */
@@ -427,135 +459,165 @@ public final class P2pHostSession {
         stopHosting();
         upnpExecutor.shutdown();
         eventExecutor.shutdown();
+        deadlineTimer.shutdownNow();
     }
 
-    private void onPeerSignal(UUID fromProfileId, P2pSignalMessage signal) {
+    private void onPeerSignal(UUID fromProfileId, PeerMessage message) {
         ActiveSession session = active;
-        if (session == null || fromProfileId == null || signal == null) {
+        if (session == null) {
             return;
         }
-        switch (signal.type()) {
-            case HOST_QUERY -> {
-                if (allowedName(session, fromProfileId) == null) {
-                    SculkLink.LOGGER.debug("Ignoring host query from {}: not allowed by the access policy", fromProfileId);
-                    return;
-                }
-                sendIfActive(session, fromProfileId, P2pSignalMessage.hostOnline());
+        if (message instanceof PeerMessage.HostQuery query) {
+            if (allowedName(session, fromProfileId) == null) {
+                SculkLink.LOGGER.debug("Ignoring host query from {}: not allowed by the access policy", fromProfileId);
+                return;
             }
-            case JOIN_REQUEST -> handleJoinRequest(session, fromProfileId, signal);
-            case JOIN_PROOF -> handleJoinProof(session, fromProfileId, signal);
-            case OFFER -> handleOffer(session, fromProfileId, signal);
-            case ICE_CANDIDATE -> {
-                if (signal.sessionId() != null && fromProfileId.equals(session.acceptedSessions.get(signal.sessionId()))) {
-                    webRtcPeerManager.handleRemoteIceCandidate(
-                        signal.sessionId(), signal.candidate(), signal.sdpMid(), signal.sdpMLineIndex()
-                    );
-                }
-            }
-            default -> {
-            }
+            sendIfActive(session, fromProfileId, new PeerMessage.HostOnline(query.qid()));
+        } else if (message instanceof PeerMessage.JoinRequest request) {
+            handleJoinRequest(session, fromProfileId, request);
+        } else if (message instanceof PeerMessage.JoinProof proof) {
+            handleJoinProof(session, fromProfileId, proof);
+        } else if (message instanceof PeerMessage.Sealed sealed) {
+            handleSealed(session, fromProfileId, sealed);
         }
     }
 
-    private void handleJoinRequest(ActiveSession session, UUID fromProfileId, P2pSignalMessage signal) {
-        if (signal.sessionId() == null || signal.publicKey() == null) {
-            return;
-        }
+    private void handleJoinRequest(ActiveSession session, UUID fromProfileId, PeerMessage.JoinRequest request) {
         String accountName = allowedName(session, fromProfileId);
         if (accountName == null) {
             SculkLink.LOGGER.debug("Ignoring join request from {}: not allowed by the access policy", fromProfileId);
             return;
         }
-        UUID hostProfileId = signalingClient.getLocalProfileId();
-        if (hostProfileId == null) {
-            return;
-        }
-        Instant now = Instant.now();
-        session.pendingChallenges.entrySet().removeIf(e -> now.isAfter(e.getValue().expiresAt()));
-        if (session.pendingChallenges.size() >= MAX_PENDING_CHALLENGES) {
-            SculkLink.LOGGER.warn("Too many pending P2P challenges; ignoring request from {}", fromProfileId);
-            return;
-        }
-        try {
-            PublicKey clientPub = P2pSessionCrypto.decodePublicKey(signal.publicKey());
-            KeyPair hostKp = P2pSessionCrypto.generateX25519KeyPair();
-            String hostPubB64 = P2pSessionCrypto.encodePublicKey(hostKp.getPublic());
-            String nonceB64 = P2pSessionCrypto.generateNonceBase64();
-            String serverId = P2pSessionCrypto.computeServerId(
-                signal.sessionId(), nonceB64, hostPubB64, signal.publicKey(), hostProfileId, fromProfileId
-            );
-            byte[] sessionAesKey = P2pSessionCrypto.deriveSessionAesKey(hostKp, clientPub, serverId);
-            session.pendingChallenges.put(
-                signal.sessionId(),
-                new PendingChallenge(fromProfileId, accountName, serverId, sessionAesKey, now.plusSeconds(30))
-            );
-            SculkLink.LOGGER.info("Issued Mojang auth challenge to {} (session {})", accountName, signal.sessionId());
-            sendIfActive(session, fromProfileId, P2pSignalMessage.joinChallenge(signal.sessionId(), nonceB64, hostPubB64));
-        } catch (Exception e) {
-            SculkLink.LOGGER.warn("Rejected invalid JOIN_REQUEST from {}: {}", fromProfileId, e.getMessage());
-        }
-    }
-
-    private void handleJoinProof(ActiveSession session, UUID fromProfileId, P2pSignalMessage signal) {
-        String sessionId = signal.sessionId();
-        if (sessionId == null) {
-            return;
-        }
-        PendingChallenge challenge = session.pendingChallenges.remove(sessionId);
-        if (challenge == null || !challenge.clientProfileId().equals(fromProfileId) || Instant.now().isAfter(challenge.expiresAt())) {
-            SculkLink.LOGGER.warn("Ignoring expired or mismatched JOIN_PROOF from {}", fromProfileId);
-            return;
-        }
-        P2pSessionCrypto.verifyMojangHasJoined(
-            signalingClient.getHttpClient(),
-            challenge.accountName(),
-            challenge.clientProfileId(),
-            challenge.serverId()
-        ).whenComplete((verified, err) -> {
-            if (active != session) {
-                SculkLink.LOGGER.debug("Ignoring join proof result for an ended hosting session (session {})", sessionId);
+        HostPeer peer = new HostPeer(new PeerKey(fromProfileId, request.sid()), accountName);
+        synchronized (lock) {
+            if (!isLive(session) || session.usedSids.contains(request.sid()) || session.sidInUse(request.sid())) {
                 return;
             }
-            if (err != null || !Boolean.TRUE.equals(verified)) {
-                if (allowedName(session, fromProfileId) == null) {
-                    SculkLink.LOGGER.warn("Access for {} was removed during authentication (session {})", challenge.accountName(), sessionId);
-                    return;
-                }
-                SculkLink.LOGGER.warn("Rejected unverified P2P join proof from {}", challenge.accountName());
-                sendIfActive(session, fromProfileId, P2pSignalMessage.joinRejected(sessionId));
+            if (session.count(null, true) >= MAX_PENDING || session.count(fromProfileId, true) >= MAX_PENDING_PER_PROFILE) {
+                SculkLink.LOGGER.warn("Too many pending P2P handshakes; ignoring request from {}", fromProfileId);
                 return;
             }
-            if (allowedName(session, fromProfileId) == null) {
-                SculkLink.LOGGER.warn("Access for {} was removed during authentication (session {})", challenge.accountName(), sessionId);
+            session.rememberSid(request.sid());
+            session.peers.put(peer.key, peer);
+            setDeadline(session, peer, PROOF_TIMEOUT_SECONDS);
+        }
+        signalingClient.identity().prepare().whenComplete((signer, err) -> {
+            if (err != null) {
+                SculkLink.LOGGER.warn("Cannot answer a join request: {}", err.getMessage());
+                dropPeer(session, peer, "no profile key");
                 return;
             }
-            List<Integer> udpPorts = collectActiveUdpPorts(session.port);
-            synchronized (lock) {
-                if (!isLive(session)) {
-                    return;
-                }
-                signalingClient.registerSessionKey(sessionId, challenge.sessionAesKey());
-                session.acceptedSessions.put(sessionId, fromProfileId);
-                signalingClient.sendClientMessage(fromProfileId, P2pSignalMessage.joinAccepted(sessionId, udpPorts));
-            }
-            SculkLink.LOGGER.info("Verified {} via Mojang hasJoined (session {})", challenge.accountName(), sessionId);
+            sendChallenge(session, peer, request, signer);
         });
     }
 
-    private void handleOffer(ActiveSession session, UUID fromProfileId, P2pSignalMessage signal) {
-        String sessionId = signal.sessionId();
-        if (sessionId == null || !fromProfileId.equals(session.acceptedSessions.get(sessionId))) {
-            SculkLink.LOGGER.warn("Ignoring unaccepted WebRTC offer for session {}", sessionId);
-            return;
+    private void sendChallenge(
+        ActiveSession session, HostPeer peer, PeerMessage.JoinRequest request, ProfileIdentity.Signer signer
+    ) {
+        try {
+            KeyPair ephemeral = HandshakeCrypto.newEphemeral();
+            byte[] hostEph = ephemeral.getPublic().getEncoded();
+            byte[] hostNonce = HandshakeCrypto.randomNonce();
+            byte[] transcript = HandshakeCrypto.transcript(
+                request.sid(), peer.key.profileId(), signer.profileId(),
+                request.eph(), request.nonce(), hostEph, hostNonce);
+            SealedSession sealed = HandshakeCrypto.hostSession(
+                ephemeral.getPrivate(), request.eph(), transcript, request.sid(), signer.profileId(), peer.key.profileId());
+            PeerMessage challenge = new PeerMessage.JoinChallenge(
+                request.sid(), hostEph, hostNonce, signer.certificate(),
+                signer.sign(HandshakeCrypto.hostSignedData(transcript)));
+            synchronized (lock) {
+                if (!isLive(session) || peer.phase != Phase.CHALLENGED || peer.sealed != null) {
+                    return;
+                }
+                peer.transcript = transcript;
+                peer.sealed = sealed;
+                sendIfActive(session, peer.key.profileId(), challenge);
+            }
+            SculkLink.LOGGER.info("Sent a join challenge to {}", peer.accountName);
+        } catch (Exception e) {
+            SculkLink.LOGGER.warn("Rejected invalid join request from {}: {}", peer.accountName, e.getMessage());
+            dropPeer(session, peer, "invalid join request");
         }
-        if (!session.offeredSessions.add(sessionId)) {
-            SculkLink.LOGGER.warn("Ignoring repeated WebRTC offer for session {}", sessionId);
-            return;
+    }
+
+    private void handleJoinProof(ActiveSession session, UUID fromProfileId, PeerMessage.JoinProof proof) {
+        HostPeer peer;
+        byte[] transcript;
+        synchronized (lock) {
+            peer = session.peers.get(new PeerKey(fromProfileId, proof.sid()));
+            if (peer == null || peer.phase != Phase.CHALLENGED || peer.transcript == null) {
+                return;
+            }
+            // VERIFYING still counts as pending, and only one proof per session is checked.
+            peer.phase = Phase.VERIFYING;
+            transcript = peer.transcript;
         }
         if (allowedName(session, fromProfileId) == null) {
-            SculkLink.LOGGER.warn("Ignoring WebRTC offer from {}: access was removed (session {})", fromProfileId, sessionId);
-            session.acceptedSessions.remove(sessionId);
-            signalingClient.clearSessionKey(sessionId);
+            dropPeer(session, peer, "access removed");
+            return;
+        }
+        if (!signalingClient.identity().verify(
+            fromProfileId, proof.cert(), HandshakeCrypto.guestSignedData(transcript), proof.sig())) {
+            SculkLink.LOGGER.warn("Rejected an unverified join proof from {}", peer.accountName);
+            dropPeer(session, peer, "invalid proof");
+            return;
+        }
+        List<Integer> udpPorts = collectActiveUdpPorts(session.port);
+        if (allowedName(session, fromProfileId) == null) {
+            dropPeer(session, peer, "access removed");
+            return;
+        }
+        synchronized (lock) {
+            if (!isLive(session) || peer.phase != Phase.VERIFYING) {
+                return;
+            }
+            if (session.count(null, false) >= MAX_ACCEPTED || session.count(fromProfileId, false) >= MAX_ACCEPTED_PER_PROFILE) {
+                SculkLink.LOGGER.warn("Too many accepted P2P sessions; ignoring {}", peer.accountName);
+                dropPeer(session, peer, "session limit");
+                return;
+            }
+            peer.phase = Phase.ACCEPTED;
+            peer.udpPorts = udpPorts;
+            setDeadline(session, peer, OFFER_TIMEOUT_SECONDS);
+            sendIfActive(session, fromProfileId, peer.sealed.seal(new SealedPayload.JoinAccepted(udpPorts)));
+        }
+        SculkLink.LOGGER.info("Verified the Mojang profile of {}", peer.accountName);
+    }
+
+    private void handleSealed(ActiveSession session, UUID fromProfileId, PeerMessage.Sealed message) {
+        HostPeer peer;
+        SealedSession sealed;
+        synchronized (lock) {
+            peer = session.peers.get(new PeerKey(fromProfileId, message.sid()));
+            // Sealed messages count only after the guest proved its identity.
+            if (peer == null || peer.phase == Phase.CHALLENGED || peer.phase == Phase.VERIFYING) {
+                return;
+            }
+            sealed = peer.sealed;
+        }
+        if (sealed == null) {
+            return;
+        }
+        SealedPayload payload = sealed.open(message).orElse(null);
+        if (payload instanceof SealedPayload.Offer offer) {
+            handleOffer(session, peer, offer.sdp());
+        } else if (payload instanceof SealedPayload.Close) {
+            dropPeer(session, peer, "closed by the guest");
+        }
+    }
+
+    private void handleOffer(ActiveSession session, HostPeer peer, String offerSdp) {
+        synchronized (lock) {
+            if (peer.phase != Phase.ACCEPTED) {
+                SculkLink.LOGGER.warn("Ignoring a repeated WebRTC offer from {}", peer.accountName);
+                return;
+            }
+            peer.phase = Phase.NEGOTIATING;
+            setDeadline(session, peer, CONNECT_TIMEOUT_SECONDS);
+        }
+        if (allowedName(session, peer.key.profileId()) == null) {
+            dropPeer(session, peer, "access removed");
             return;
         }
         signalingClient.requestTurnAuth()
@@ -565,75 +627,182 @@ public final class P2pHostSession {
                 }
                 return turnServer;
             })
-            .thenAccept(turnServer -> {
-                if (active != session) {
-                    return;
-                }
-                webRtcPeerManager.acceptClientOfferAsHost(
-                    fromProfileId,
-                    sessionId,
-                    signal.sdp(),
-                    turnServer,
-                    signalingClient,
-                    channel -> onHostChannel(session, fromProfileId, channel)
-                );
-                if (active != session) {
-                    webRtcPeerManager.closePeer(sessionId);
-                }
-            });
+            .thenAccept(turnServer -> openConnection(session, peer, offerSdp, turnServer));
     }
 
-    private void onHostChannel(ActiveSession session, UUID fromProfileId, RTCDataChannel channel) {
-        if (allowedName(session, fromProfileId) == null) {
-            SculkLink.LOGGER.debug("Closing WebRTC channel from {}: access removed", fromProfileId);
-            channel.close();
+    private void openConnection(ActiveSession session, HostPeer peer, String offerSdp, RTCIceServer turnServer) {
+        List<Integer> udpPorts;
+        synchronized (lock) {
+            if (peer.phase != Phase.NEGOTIATING) {
+                return;
+            }
+            udpPorts = peer.udpPorts;
+        }
+        WebRtcPeerManager.Peer connection;
+        try {
+            connection = webRtcPeerManager.answer(offerSdp, turnServer, udpPorts, new WebRtcPeerManager.PeerEvents() {
+                @Override
+                public void onChannelOpen(int udpPort, PeerChannel channel) {
+                    onHostChannel(session, peer, udpPort, channel);
+                }
+
+                @Override
+                public void onFailed() {
+                    dropPeer(session, peer, "the connection failed");
+                }
+            });
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.warn("Cannot accept a WebRTC offer: {}", e.getMessage());
+            dropPeer(session, peer, "WebRTC unavailable");
             return;
         }
+        synchronized (lock) {
+            if (peer.phase == Phase.CLOSED) {
+                runOnEventThread(connection::close);
+                return;
+            }
+            peer.connection = connection;
+        }
+        connection.localDescription().whenComplete((sdp, err) -> {
+            if (err != null) {
+                dropPeer(session, peer, "no WebRTC answer");
+                return;
+            }
+            synchronized (lock) {
+                if (!isLive(session) || peer.sealed == null) {
+                    return;
+                }
+                try {
+                    sendIfActive(session, peer.key.profileId(), peer.sealed.seal(new SealedPayload.Answer(sdp)));
+                } catch (IllegalArgumentException e) {
+                    SculkLink.LOGGER.warn("The WebRTC answer does not fit in a signaling message");
+                    dropPeer(session, peer, "answer too long");
+                }
+            }
+        });
+    }
+
+    private void onHostChannel(ActiveSession session, HostPeer peer, int udpPort, PeerChannel channel) {
+        UUID fromProfileId = peer.key.profileId();
+        if (allowedName(session, fromProfileId) == null) {
+            SculkLink.LOGGER.debug("Closing WebRTC channel from {}: access removed", fromProfileId);
+            dropPeer(session, peer, "access removed");
+            return;
+        }
+        synchronized (lock) {
+            if (!isLive(session) || peer.phase == Phase.CLOSED) {
+                return;
+            }
+        }
+        boolean game = udpPort == WebRtcPeerManager.GAME_CHANNEL;
         try {
-            int udpPort = WebRtcPeerManager.parseUdpChannelPort(channel.getLabel());
-            if (udpPort > 0 && !collectActiveUdpPorts(session.port).contains(udpPort)) {
-                SculkLink.LOGGER.debug("Ignoring disallowed UDP bridge port {} from {}", udpPort, fromProfileId);
-                channel.close();
-                return;
-            }
-            if (active != session) {
-                SculkLink.LOGGER.debug("Closing WebRTC channel from {}: hosting session ended", fromProfileId);
-                channel.close();
-                return;
-            }
             // Forwarding starts only under the lock, which session end also takes.
-            LocalUdpBridge udpBridge = udpPort > 0 ? LocalUdpBridge.prepareForLocalServer(channel, udpPort) : null;
-            LocalTcpBridge tcpBridge = udpPort > 0 ? null : LocalTcpBridge.prepareForLocalServer(channel, session.port);
+            LocalUdpBridge udpBridge = game ? null : LocalUdpBridge.prepareForLocalServer(channel, udpPort);
+            LocalTcpBridge tcpBridge = game ? LocalTcpBridge.prepareForLocalServer(channel, session.port) : null;
+            AutoCloseable bridge = game ? tcpBridge : udpBridge;
             boolean registered;
             synchronized (lock) {
-                registered = isLive(session);
+                registered = isLive(session) && peer.phase != Phase.CLOSED;
                 if (registered) {
-                    if (udpBridge != null) {
-                        session.udpBridges.add(udpBridge);
-                        udpBridge.startForwarding();
-                    } else {
-                        session.bridges.add(tcpBridge);
+                    peer.bridges.add(bridge);
+                    if (game) {
+                        peer.phase = Phase.CONNECTED;
+                        peer.deadline.cancel(false);
                         tcpBridge.startForwarding();
+                    } else {
+                        udpBridge.startForwarding();
                     }
                 }
             }
             if (!registered) {
-                SculkLink.LOGGER.debug("Closing bridge from {}: hosting session ended", fromProfileId);
-                if (udpBridge != null) {
-                    udpBridge.close();
-                } else {
-                    tcpBridge.close();
-                }
+                SculkLink.LOGGER.debug("Closing bridge from {}: the session ended", fromProfileId);
+                closeQuietly(bridge);
                 return;
             }
-            if (udpPort > 0) {
-                SculkLink.LOGGER.info("Bridged WebRTC UDP port {} for peer {}", udpPort, fromProfileId);
-            } else {
+            if (game) {
+                tcpBridge.setCloseListener(() -> dropPeer(session, peer, GAME_CLOSED));
                 SculkLink.LOGGER.info("Bridged WebRTC peer {} to integrated server port {}", fromProfileId, session.port);
+            } else {
+                SculkLink.LOGGER.info("Bridged WebRTC UDP port {} for peer {}", udpPort, fromProfileId);
             }
         } catch (Exception e) {
             SculkLink.LOGGER.warn("Failed to bridge WebRTC peer to local server", e);
-            channel.close();
+            if (game) {
+                dropPeer(session, peer, "no local connection");
+            } else {
+                channel.close();
+            }
+        }
+    }
+
+    /** Call while holding {@code lock}. */
+    private void setDeadline(ActiveSession session, HostPeer peer, long seconds) {
+        if (peer.deadline != null) {
+            peer.deadline.cancel(false);
+        }
+        Phase phase = peer.phase;
+        try {
+            peer.deadline = deadlineTimer.schedule(() -> {
+                synchronized (lock) {
+                    // A challenge and its proof check share one deadline.
+                    boolean unchanged = peer.phase == phase || (phase == Phase.CHALLENGED && peer.phase == Phase.VERIFYING);
+                    if (unchanged) {
+                        dropPeer(session, peer, "deadline passed");
+                    }
+                }
+            }, seconds, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException e) {
+            dropPeer(session, peer, "shutdown");
+        }
+    }
+
+    /** The only way a guest session ends. Safe to call more than once. */
+    private void dropPeer(ActiveSession session, HostPeer peer, String reason) {
+        List<AutoCloseable> bridges;
+        WebRtcPeerManager.Peer connection;
+        synchronized (lock) {
+            if (peer.phase == Phase.CLOSED) {
+                return;
+            }
+            peer.phase = Phase.CLOSED;
+            session.peers.remove(peer.key, peer);
+            if (peer.deadline != null) {
+                peer.deadline.cancel(false);
+            }
+            peer.sealed = null;
+            peer.transcript = null;
+            bridges = List.copyOf(peer.bridges);
+            peer.bridges.clear();
+            connection = peer.connection;
+            peer.connection = null;
+        }
+        runOnEventThread(() -> {
+            bridges.forEach(P2pHostSession::closeQuietly);
+            if (connection != null) {
+                closeConnection(connection, reason);
+            }
+            SculkLink.LOGGER.debug("Guest session of {} ended: {}", peer.accountName, reason);
+        });
+    }
+
+    private void closeConnection(WebRtcPeerManager.Peer connection, String reason) {
+        // Give queued data, such as a disconnect reason, time to reach the guest.
+        if (GAME_CLOSED.equals(reason)) {
+            try {
+                deadlineTimer.schedule(connection::close, DRAIN_SECONDS, TimeUnit.SECONDS);
+                return;
+            } catch (RejectedExecutionException e) {
+                SculkLink.LOGGER.debug("Closing a WebRTC peer without a delay during shutdown");
+            }
+        }
+        connection.close();
+    }
+
+    private static void closeQuietly(AutoCloseable resource) {
+        try {
+            resource.close();
+        } catch (Exception e) {
+            SculkLink.LOGGER.debug("Error closing a bridge: {}", e.getMessage());
         }
     }
 
@@ -659,24 +828,19 @@ public final class P2pHostSession {
         };
     }
 
+    // At most four ports, voice chat first.
     private static List<Integer> collectActiveUdpPorts(int serverPort) {
         if (!SculkLink.getConfig().enableUdpBridge) {
             return List.of();
         }
         Set<Integer> ports = new LinkedHashSet<>();
-        if (serverPort >= 1024 && serverPort <= 65535) {
-            ports.add(serverPort);
-        }
-        for (Integer port : SculkLink.getConfig().udpBridgePorts) {
-            if (port != null && port >= 1024 && port <= 65535) {
-                ports.add(port);
-            }
-        }
-        int voicechatPort = detectSimpleVoiceChatPort();
-        if (voicechatPort >= 1024 && voicechatPort <= 65535) {
-            ports.add(voicechatPort);
-        }
-        return List.copyOf(ports);
+        ports.add(detectSimpleVoiceChatPort());
+        ports.addAll(SculkLink.getConfig().udpBridgePorts);
+        ports.add(serverPort);
+        return ports.stream()
+            .filter(port -> port != null && SealedPayload.isUdpPort(port))
+            .limit(SealedPayload.MAX_UDP_PORTS)
+            .toList();
     }
 
     private static int detectSimpleVoiceChatPort() {
@@ -709,11 +873,9 @@ public final class P2pHostSession {
         final int port;
         final CompletableFuture<HostStatus> startResult;
         boolean startSettled;
-        final Map<String, PendingChallenge> pendingChallenges = new ConcurrentHashMap<>();
-        final Map<String, UUID> acceptedSessions = new ConcurrentHashMap<>();
-        final Set<String> offeredSessions = ConcurrentHashMap.newKeySet();
-        final List<LocalTcpBridge> bridges = new CopyOnWriteArrayList<>();
-        final List<LocalUdpBridge> udpBridges = new CopyOnWriteArrayList<>();
+        // Guarded by the host lock.
+        final Map<PeerKey, HostPeer> peers = new HashMap<>();
+        final LinkedHashSet<String> usedSids = new LinkedHashSet<>();
         volatile boolean ready;
 
         ActiveSession(String id, AccessPolicy policy, IntegratedServer server, int port, CompletableFuture<HostStatus> startResult) {
@@ -726,6 +888,54 @@ public final class P2pHostSession {
 
         String relayLease() {
             return "host-" + id;
+        }
+
+        boolean sidInUse(String sid) {
+            return peers.keySet().stream().anyMatch(key -> key.sid().equals(sid));
+        }
+
+        // Forgetting old IDs is safe because the relay time check rejects old messages.
+        void rememberSid(String sid) {
+            if (usedSids.size() >= MAX_REMEMBERED_SIDS) {
+                usedSids.remove(usedSids.iterator().next());
+            }
+            usedSids.add(sid);
+        }
+
+        long count(UUID profileId, boolean pending) {
+            return peers.values().stream()
+                .filter(peer -> profileId == null || peer.key.profileId().equals(profileId))
+                .filter(peer -> pending == (peer.phase == Phase.CHALLENGED || peer.phase == Phase.VERIFYING))
+                .count();
+        }
+    }
+
+    private record PeerKey(UUID profileId, String sid) {
+    }
+
+    private enum Phase {
+        CHALLENGED,
+        VERIFYING,
+        ACCEPTED,
+        NEGOTIATING,
+        CONNECTED,
+        CLOSED
+    }
+
+    private static final class HostPeer {
+        final PeerKey key;
+        final String accountName;
+        final List<AutoCloseable> bridges = new ArrayList<>();
+        Phase phase = Phase.CHALLENGED;
+        byte[] transcript;
+        SealedSession sealed;
+        List<Integer> udpPorts = List.of();
+        ScheduledFuture<?> deadline;
+        WebRtcPeerManager.Peer connection;
+
+        HostPeer(PeerKey key, String accountName) {
+            this.key = key;
+            this.accountName = accountName;
         }
     }
 
@@ -743,14 +953,5 @@ public final class P2pHostSession {
     }
 
     private record QueuedStatus(long sequence, HostStatus status) {
-    }
-
-    private record PendingChallenge(
-        UUID clientProfileId,
-        String accountName,
-        String serverId,
-        byte[] sessionAesKey,
-        Instant expiresAt
-    ) {
     }
 }
