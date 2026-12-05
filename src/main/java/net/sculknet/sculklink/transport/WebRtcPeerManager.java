@@ -27,6 +27,7 @@ import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -154,7 +155,8 @@ public final class WebRtcPeerManager implements AutoCloseable {
             server.urls.add(stun);
             config.iceServers.add(server);
         }
-        Peer peer = new Peer(expectedChannels, events);
+        Peer peer = new Peer(expectedChannels, events,
+            new GatheringTarget(SculkLink.getConfig().stunServers, turnServer != null));
         synchronized (this) {
             if (closed || factory == null) {
                 throw new IllegalStateException("WebRTC is shut down");
@@ -194,8 +196,36 @@ public final class WebRtcPeerManager implements AutoCloseable {
         }
     }
 
+    /** WebRTC drops repeated addresses, so with several STUN servers the time limit can apply. */
+    private static final class GatheringTarget {
+        private final int stunServers;
+        private final boolean relayWanted;
+        private final Set<String> answered = new HashSet<>();
+        private boolean reflexiveSeen;
+        private boolean relaySeen;
+
+        GatheringTarget(List<String> configured, boolean relayWanted) {
+            this.stunServers = (int) configured.stream().distinct().count();
+            this.relayWanted = relayWanted;
+        }
+
+        synchronized boolean add(RTCIceCandidate candidate) {
+            if (candidate.sdp.contains(" typ srflx")) {
+                reflexiveSeen = true;
+                if (candidate.serverUrl != null && candidate.serverUrl.startsWith("stun:")) {
+                    answered.add(candidate.serverUrl);
+                }
+            } else if (candidate.sdp.contains(" typ relay")) {
+                relaySeen = true;
+            }
+            boolean stunDone = stunServers == 1 ? reflexiveSeen : answered.size() >= stunServers;
+            return stunDone && (!relayWanted || relaySeen);
+        }
+    }
+
     public final class Peer implements AutoCloseable {
         private final PeerEvents events;
+        private final GatheringTarget gatheringTarget;
         private final CompletableFuture<String> localSdp = new CompletableFuture<>();
         private final CompletableFuture<Void> gatheringDone = new CompletableFuture<>();
         private final AtomicBoolean answerApplied = new AtomicBoolean();
@@ -208,7 +238,8 @@ public final class WebRtcPeerManager implements AutoCloseable {
         private volatile RTCPeerConnection connection;
         private NativeGuard guard;
 
-        private Peer(Map<String, Integer> expectedChannels, PeerEvents events) {
+        private Peer(Map<String, Integer> expectedChannels, PeerEvents events, GatheringTarget gatheringTarget) {
+            this.gatheringTarget = gatheringTarget;
             this.expectedChannels = new HashMap<>(expectedChannels);
             this.events = events;
         }
@@ -384,7 +415,10 @@ public final class WebRtcPeerManager implements AutoCloseable {
             return new PeerConnectionObserver() {
                 @Override
                 public void onIceCandidate(RTCIceCandidate candidate) {
-                    // Candidates are bundled into the local description.
+                    // Candidates are bundled into the local SDP, which already has this one.
+                    if (gatheringTarget.add(candidate)) {
+                        gatheringDone.complete(null);
+                    }
                 }
 
                 @Override
