@@ -25,13 +25,13 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enableUpnp` | `boolean` | `false` | Enables optional automatic UPnP port mapping on compatible routers when hosting. |
+| `enableUpnp` | `boolean` | `false` | Maps the port with UPnP on compatible routers when hosting. |
 | `sharePresence` | `boolean` | `true` | Publishes your online status to Mojang Friends. When `false`, your status is sent as `OFFLINE`. |
-| `preferDirectP2p` | `boolean` | `true` | Prefers direct peer-to-peer WebRTC connections when joining friends. |
+| `preferDirectP2p` | `boolean` | `true` | Has no effect. |
 | `enableUdpBridge` | `boolean` | `true` | Enables unordered WebRTC UDP DataChannels for voice mods such as Simple Voice Chat. |
-| `udpBridgePorts` | `int[]` | `[24454]` | Allowlist of local UDP ports bridged over WebRTC (both host and client must allow a port for it to bridge). |
+| `udpBridgePorts` | `int[]` | `[24454]` | Local UDP ports bridged over WebRTC. The host and the client must both allow a port. |
 | `signalRelayUrl` | `string` | `"https://sculklink-relay.salad-4fe.workers.dev"` | Base URL of the signaling relay and optional TURN credential service. |
-| `stunServers` | `string[]` | Google and Cloudflare STUN | List of STUN server URIs used by WebRTC for NAT traversal. |
+| `stunServers` | `string[]` | Google and Cloudflare STUN | STUN server URIs that WebRTC uses for NAT traversal. |
 
 ## Using a Custom Signaling Relay
 

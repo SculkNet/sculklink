@@ -1,0 +1,89 @@
+package net.sculknet.sculklink.api;
+
+import net.sculknet.sculklink.ApiAccess;
+
+import java.util.Collection;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+
+/** The SculkLink client API. The package documentation has the shared rules. */
+public interface SculkLinkApi {
+    /** The mod ID on Fabric and NeoForge. */
+    String MOD_ID = "sculklink";
+
+    /** The major API version. It changes on incompatible changes. */
+    int API_VERSION_MAJOR = 1;
+
+    /** The minor API version. It changes on compatible additions. */
+    int API_VERSION_MINOR = 0;
+
+    /** The version as {@code major.minor}. */
+    String API_VERSION = API_VERSION_MAJOR + "." + API_VERSION_MINOR;
+
+    /** The most profiles that one {@link #findOnlineHosts} call accepts. */
+    int MAX_DISCOVERY_PROFILES = 256;
+
+    /** Returns the API. Throws {@code IllegalStateException} before client initialization ends. */
+    static SculkLinkApi get() {
+        SculkLinkApi api = ApiAccess.get();
+        if (api == null) {
+            throw new IllegalStateException("SculkLink API is not initialized");
+        }
+        return api;
+    }
+
+    /** Returns true when {@link #get()} returns the API. */
+    static boolean isAvailable() {
+        return ApiAccess.get() != null;
+    }
+
+    /**
+     * Starts online hosting of the open single-player world, and publishes the world if needed. A
+     * published world keeps its port, game mode, and commands setting. Completes with a
+     * {@link HostStatus.OnlineState#READY} status. The access policy applies until hosting stops.
+     * UPnP port mapping follows the user's configuration.
+     *
+     * <p>Fails with NOT_SIGNED_IN, NO_WORLD, ALREADY_HOSTING, PUBLISH_FAILED, SIGNALING_UNAVAILABLE,
+     * or STOPPED. After a failure no online hosting session is active. A LAN publication stays.
+     *
+     * @throws NullPointerException if an argument is null
+     */
+    CompletableFuture<HostStatus> startHosting(HostOptions options, AccessPolicy accessPolicy);
+
+    /**
+     * Stops online hosting and disconnects SculkLink guests. A pending {@link #startHosting} fails
+     * with STOPPED. Any mod can call this, because hosting is shared. A LAN publication stays open.
+     */
+    void stopOnlineHosting();
+
+    /** Returns the current host status. */
+    HostStatus hostStatus();
+
+    /**
+     * Calls the listener after each change of {@link #hostStatus()}, but not with the current status
+     * at registration. Listener errors are logged.
+     */
+    Registration onHostStatusChanged(Consumer<HostStatus> listener);
+
+    /**
+     * Starts a join to the host. The client has one join attempt, so this closes the previous one. A
+     * pending attempt then fails with SUPERSEDED.
+     *
+     * <p>{@link JoinAttempt#ready()} fails with NOT_SIGNED_IN, SIGNALING_UNAVAILABLE, TIMEOUT,
+     * REJECTED, AUTH_FAILED, CONNECTION_FAILED, CANCELLED, SUPERSEDED, or SHUTDOWN.
+     *
+     * @throws NullPointerException if the host profile UUID is null
+     */
+    JoinAttempt prepareJoin(UUID hostProfileId);
+
+    /**
+     * Asks which of the profiles host a world that this client can join. A missing reply does not
+     * mean that a player is offline. Null entries, duplicates, and the local profile are ignored.
+     *
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalArgumentException if more than {@link #MAX_DISCOVERY_PROFILES} profiles are given
+     */
+    @Experimental
+    HostDiscovery findOnlineHosts(Collection<UUID> profileIds, HostDiscoveryListener listener);
+}

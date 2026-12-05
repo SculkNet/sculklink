@@ -1,6 +1,6 @@
 # Architecture and Security
 
-SculkLink separates friend management, signaling, and gameplay traffic and uses WebRTC for encrypted gameplay traffic. Connections can be direct or use a TURN relay.
+SculkLink separates friend management, signaling, and gameplay traffic. Gameplay travels over encrypted WebRTC, either directly or through a TURN relay.
 
 ## Connection Flow
 
