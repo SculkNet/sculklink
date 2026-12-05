@@ -81,11 +81,13 @@ public sealed interface SealedPayload {
                 }
                 List<Integer> ports = new ArrayList<>();
                 for (Object value : values) {
-                    long port = (Long) value;
-                    if (!isUdpPort(port) || ports.contains((int) port)) {
+                    if (!(value instanceof Long port)) {
                         throw new IllegalArgumentException("Invalid UDP port");
                     }
-                    ports.add((int) port);
+                    if (!isUdpPort(port) || ports.contains(port.intValue())) {
+                        throw new IllegalArgumentException("Invalid UDP port");
+                    }
+                    ports.add(port.intValue());
                 }
                 return new JoinAccepted(ports);
             }

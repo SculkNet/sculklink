@@ -19,6 +19,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
@@ -50,6 +51,7 @@ public final class SignalingClient implements AutoCloseable {
     private static final long MAX_RECONNECT_MS = 60_000L;
     private static final Duration TURN_CACHE = Duration.ofMinutes(50);
     private static final int MAX_TURN_URLS = 8;
+    private static final int MAX_FRAME_BYTES = 64 * 1024;
 
     private final HttpClient httpClient;
     private final DiscoveryClient discovery;
@@ -446,6 +448,7 @@ public final class SignalingClient implements AutoCloseable {
 
     private final class WsListener implements WebSocket.Listener {
         private final StringBuilder buffer = new StringBuilder();
+        private boolean oversized;
 
         @Override
         public void onOpen(WebSocket ws) {
@@ -454,11 +457,21 @@ public final class SignalingClient implements AutoCloseable {
 
         @Override
         public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
-            buffer.append(data);
+            if (!oversized && buffer.length() + data.length() <= MAX_FRAME_BYTES) {
+                buffer.append(data);
+            } else {
+                oversized = true;
+                buffer.setLength(0);
+            }
             if (last) {
                 String full = buffer.toString();
+                if (!oversized && full.getBytes(StandardCharsets.UTF_8).length <= MAX_FRAME_BYTES) {
+                    executor.execute(() -> handleIncomingJson(ws, full));
+                } else {
+                    SculkLink.LOGGER.debug("Dropped an oversized Mojang signaling message");
+                }
                 buffer.setLength(0);
-                executor.execute(() -> handleIncomingJson(ws, full));
+                oversized = false;
             }
             ws.request(1);
             return null;

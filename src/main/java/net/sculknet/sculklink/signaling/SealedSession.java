@@ -49,7 +49,7 @@ public final class SealedSession {
                 .doFinal(message.ct());
             received = message.seq();
             return Optional.of(SealedPayload.decode(new String(plaintext, StandardCharsets.UTF_8)));
-        } catch (GeneralSecurityException | IllegalArgumentException e) {
+        } catch (GeneralSecurityException | RuntimeException e) {
             return Optional.empty();
         }
     }

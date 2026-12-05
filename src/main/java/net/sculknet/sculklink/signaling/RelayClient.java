@@ -46,6 +46,7 @@ final class RelayClient implements AutoCloseable {
     private static final long TOKEN_MAX_LIFETIME_MS = 3_600_000L;
     private static final int MAX_TOKEN_CHARS = 2048;
     private static final int MAX_FRAME_BYTES = 16 * 1024;
+    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final int MAX_QUEUED_FRAMES = 64;
     private static final long MAX_CLOCK_DIFFERENCE_MS = 120_000L;
     private static final int MAX_RECIPIENTS = 64;
@@ -376,7 +377,7 @@ final class RelayClient implements AutoCloseable {
             .timeout(REQUEST_TIMEOUT)
             .POST(HttpRequest.BodyPublishers.noBody())
             .build();
-        return httpClient.sendAsync(challengeRequest, HttpResponse.BodyHandlers.ofString())
+        return httpClient.sendAsync(challengeRequest, BoundedBodies.ofString(MAX_RESPONSE_BYTES))
             .thenCompose(response -> {
                 requireStatus(response, 200);
                 String challenge = JsonParser.parseString(response.body()).getAsJsonObject().get("challenge").getAsString();
@@ -397,7 +398,7 @@ final class RelayClient implements AutoCloseable {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                     .build();
-                return httpClient.sendAsync(sessionRequest, HttpResponse.BodyHandlers.ofString());
+                return httpClient.sendAsync(sessionRequest, BoundedBodies.ofString(MAX_RESPONSE_BYTES));
             })
             .thenApply(response -> {
                 requireStatus(response, 200);
@@ -432,7 +433,7 @@ final class RelayClient implements AutoCloseable {
                 .timeout(REQUEST_TIMEOUT)
                 .header("Authorization", "Bearer " + relayToken.value())
                 .build();
-            return httpClient.sendAsync(built, HttpResponse.BodyHandlers.ofString()).thenCompose(response -> {
+            return httpClient.sendAsync(built, BoundedBodies.ofString(MAX_RESPONSE_BYTES)).thenCompose(response -> {
                 if (response.statusCode() != 401) {
                     return CompletableFuture.completedFuture(response);
                 }
