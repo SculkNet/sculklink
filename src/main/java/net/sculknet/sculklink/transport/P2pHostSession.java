@@ -183,15 +183,17 @@ public final class P2pHostSession {
             failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.ALREADY_HOSTING, "Online hosting is already starting or active"));
             return;
         }
-        int port = server.isPublished() ? server.getPort() : (options.port() > 0 ? options.port() : HttpUtil.getAvailablePort());
         if (!server.isPublished()) {
+            int wanted = options.port() > 0 ? options.port() : HttpUtil.getAvailablePort();
             GameType gameType = options.gameMode().map(P2pHostSession::toGameType).orElse(server.getDefaultGameType());
-            if (!onlineListener.open(server, gameType, options.allowCommands(), port)) {
-                SculkLink.LOGGER.warn("Failed to publish integrated server on port {}", port);
-                failLater(result, generation, server, new SculkLinkException(SculkLinkException.Reason.PUBLISH_FAILED, "Could not publish the world on port " + port));
+            if (!onlineListener.open(server, gameType, options.allowCommands(), wanted)) {
+                SculkLink.LOGGER.warn("Failed to publish integrated server on port {}", wanted);
+                failLater(result, generation, server, new SculkLinkException(SculkLinkException.Reason.PUBLISH_FAILED, "Could not publish the world on port " + wanted));
                 return;
             }
         }
+        // Another publication can come first, so read the port that the server uses.
+        int port = server.getPort();
         ActiveSession session = new ActiveSession(UUID.randomUUID().toString(), policy, server, port, result);
         CompletableFuture<Void> relayReady = null;
         synchronized (lock) {
@@ -348,7 +350,11 @@ public final class P2pHostSession {
         onlineListener.onPublished(server);
     }
 
-    /** Client thread only. */
+    /** Held around publishServer and ownership changes. Never take it while holding {@code lock}. */
+    public Object publicationLock() {
+        return onlineListener;
+    }
+
     public boolean isPublishingForOnlineOnly(IntegratedServer server) {
         return onlineListener.isOpening(server);
     }

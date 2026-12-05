@@ -14,6 +14,7 @@ import net.sculknet.sculklink.mixin.IntegratedServerAccessor;
 import net.sculknet.sculklink.mixin.ServerConnectionListenerAccessor;
 
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
@@ -21,29 +22,34 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** The login restriction outlasts the listener, so a connection still in login cannot get in. */
+/**
+ * The login restriction outlasts the listener, so a connection still in login cannot get in.
+ * The monitor serializes world publications with ownership changes.
+ */
 final class OnlineListener {
     private volatile IntegratedServer restricted;
-    private volatile boolean opening;
+    // publishServer binds and starts the LAN pinger on its caller's thread.
+    private final ThreadLocal<IntegratedServer> opening = new ThreadLocal<>();
     private List<ChannelFuture> channels = List.of();
 
-    /** Client thread only. */
-    boolean open(IntegratedServer server, GameType gameType, boolean allowCommands, int port) {
+    /** Client thread only. A world that someone else published stays theirs. */
+    synchronized boolean open(IntegratedServer server, GameType gameType, boolean allowCommands, int port) {
+        if (server.isPublished()) {
+            return true;
+        }
         List<ChannelFuture> before = listening(server);
         // Set before publishing, so no login gets in first.
         restricted = server;
-        opening = true;
+        opening.set(server);
         boolean published;
         try {
             published = server.publishServer(gameType, allowCommands, port);
         } finally {
-            opening = false;
+            opening.remove();
         }
         List<ChannelFuture> added = listening(server);
         added.removeAll(before);
-        synchronized (this) {
-            channels = added;
-        }
+        channels = added;
         if (!published) {
             // The port can be open even when Minecraft reports a failure.
             close(server);
@@ -59,16 +65,16 @@ final class OnlineListener {
     }
 
     boolean isOpening(IntegratedServer server) {
-        return opening && restricted == server;
+        return opening.get() == server;
     }
 
     void onPublished(IntegratedServer server) {
-        if (!opening) {
+        if (!isOpening(server)) {
             handOver(server);
         }
     }
 
-    /** Client thread only. Returns false, and keeps the restriction, when the LAN cannot reach it. */
+    /** Client thread only. On failure, closes the added listeners and keeps the restriction. */
     synchronized boolean keepForLan(IntegratedServer server) {
         // A closed listener needs a new publication, which hands the world over.
         if (restricted != server || !server.isPublished()) {
@@ -78,11 +84,10 @@ final class OnlineListener {
         boolean reachable = listenOnLan(server);
         List<ChannelFuture> added = listening(server);
         added.removeAll(before);
-        List<ChannelFuture> owned = new ArrayList<>(channels);
-        owned.addAll(added);
-        channels = owned;
         if (reachable) {
             handOver(server);
+        } else {
+            closeChannels(server, added);
         }
         return reachable;
     }
@@ -104,6 +109,10 @@ final class OnlineListener {
         // The LAN announcement uses IPv4, so an IPv6 listener alone does not count.
         boolean reachable = false;
         for (InetAddress address : addresses) {
+            // The LAN announcement uses IPv4, so link-local IPv6 has no use here.
+            if (address instanceof Inet6Address && address.isLinkLocalAddress()) {
+                continue;
+            }
             try {
                 server.getConnection().startTcpServerListener(address, server.getPort());
                 reachable |= address instanceof Inet4Address;
@@ -141,21 +150,13 @@ final class OnlineListener {
         }
     }
 
-    void close(IntegratedServer server) {
-        List<ChannelFuture> owned;
-        synchronized (this) {
-            if (restricted != server || channels.isEmpty()) {
-                return;
-            }
-            owned = channels;
-            channels = List.of();
+    synchronized void close(IntegratedServer server) {
+        if (restricted != server || channels.isEmpty()) {
+            return;
         }
+        closeChannels(server, channels);
+        channels = List.of();
         ServerConnectionListener listener = server.getConnection();
-        List<ChannelFuture> all = ((ServerConnectionListenerAccessor) listener).sculklink$getChannels();
-        synchronized (all) {
-            all.removeAll(owned);
-        }
-        owned.forEach(future -> future.channel().close().awaitUninterruptibly());
         for (Connection connection : List.copyOf(listener.getConnections())) {
             if (!connection.isMemoryConnection()) {
                 connection.disconnect(Component.literal("The host closed this world to multiplayer."));
@@ -180,5 +181,13 @@ final class OnlineListener {
         server.execute(() -> server.getPlayerList().getPlayers().forEach(server.getCommands()::sendCommands));
         mc.updateTitle();
         SculkLink.LOGGER.info("Closed the world listener that online hosting opened");
+    }
+
+    private static void closeChannels(IntegratedServer server, List<ChannelFuture> closing) {
+        List<ChannelFuture> all = ((ServerConnectionListenerAccessor) server.getConnection()).sculklink$getChannels();
+        synchronized (all) {
+            all.removeAll(closing);
+        }
+        closing.forEach(future -> future.channel().close().awaitUninterruptibly());
     }
 }

@@ -1,5 +1,7 @@
 package net.sculknet.sculklink.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.client.server.LanServerPinger;
 import net.minecraft.world.level.GameType;
@@ -18,6 +20,18 @@ import java.net.UnknownHostException;
 
 @Mixin(IntegratedServer.class)
 public abstract class IntegratedServerMixin {
+    // Serialized so online hosting can tell its own listener from other ones.
+    @WrapMethod(method = "publishServer")
+    private boolean sculklink$serializePublish(GameType gameType, boolean allowCommands, int port, Operation<Boolean> original) {
+        P2pHostSession session = SculkLink.getHostSession();
+        if (session == null) {
+            return original.call(gameType, allowCommands, port);
+        }
+        synchronized (session.publicationLock()) {
+            return original.call(gameType, allowCommands, port);
+        }
+    }
+
     // An online-only publication listens on IPv4 loopback, which the bridges use.
     @ModifyArg(method = "publishServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerConnectionListener;startTcpServerListener(Ljava/net/InetAddress;I)V"), index = 0)
     private InetAddress sculklink$bindAddress(InetAddress address) throws UnknownHostException {
