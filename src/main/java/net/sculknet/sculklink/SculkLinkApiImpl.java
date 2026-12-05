@@ -10,6 +10,7 @@ import net.sculknet.sculklink.api.Registration;
 import net.sculknet.sculklink.api.SculkLinkApi;
 import net.sculknet.sculklink.transport.P2pHostSession;
 import net.sculknet.sculklink.network.P2pClientConnector;
+import net.sculknet.sculklink.network.HostDiscoveryService;
 
 import java.util.Collection;
 import java.util.Objects;
@@ -20,10 +21,12 @@ import java.util.function.Consumer;
 final class SculkLinkApiImpl implements SculkLinkApi {
     private final P2pHostSession hostSession;
     private final P2pClientConnector clientConnector;
+    private final HostDiscoveryService hostDiscoveryService;
 
-    SculkLinkApiImpl(P2pHostSession hostSession, P2pClientConnector clientConnector) {
+    SculkLinkApiImpl(P2pHostSession hostSession, P2pClientConnector clientConnector, HostDiscoveryService hostDiscoveryService) {
         this.hostSession = hostSession;
         this.clientConnector = clientConnector;
+        this.hostDiscoveryService = hostDiscoveryService;
     }
 
     @Override
@@ -68,6 +71,6 @@ final class SculkLinkApiImpl implements SculkLinkApi {
     public HostDiscovery findOnlineHosts(Collection<UUID> profileIds, HostDiscoveryListener listener) {
         Objects.requireNonNull(profileIds, "profileIds");
         Objects.requireNonNull(listener, "listener");
-        throw new UnsupportedOperationException("Host discovery is not available in this build");
+        return hostDiscoveryService.find(profileIds, listener);
     }
 }

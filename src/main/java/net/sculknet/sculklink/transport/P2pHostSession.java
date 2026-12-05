@@ -28,7 +28,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -67,28 +66,6 @@ public final class P2pHostSession {
     private long statusSequence;
     private long stopGeneration;
 
-    public enum MultiplayerScope {
-        OFF("menu.multiplayerOptions.network.off", "menu.multiplayerOptions.network.off.tooltip"),
-        LAN("menu.multiplayerOptions.network.lan", "menu.multiplayerOptions.network.lan.tooltip"),
-        ONLINE("menu.multiplayerOptions.network.online", "menu.multiplayerOptions.network.online.tooltip");
-
-        private final String nameKey;
-        private final String tooltipKey;
-
-        MultiplayerScope(String nameKey, String tooltipKey) {
-            this.nameKey = nameKey;
-            this.tooltipKey = tooltipKey;
-        }
-
-        public String nameKey() {
-            return nameKey;
-        }
-
-        public String tooltipKey() {
-            return tooltipKey;
-        }
-    }
-
     /** Called in order on one event thread. Stopped always follows ready for the same session. */
     public interface HostSessionListener {
         void onHostReady(AccessPolicy policy, Consumer<UUID> announcer);
@@ -111,17 +88,6 @@ public final class P2pHostSession {
         sessionListeners.add(Objects.requireNonNull(listener, "listener"));
     }
 
-    public MultiplayerScope getScope() {
-        IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
-        if (server == null) {
-            return MultiplayerScope.OFF;
-        }
-        if (active != null) {
-            return MultiplayerScope.ONLINE;
-        }
-        return server.isPublished() ? MultiplayerScope.LAN : MultiplayerScope.OFF;
-    }
-
     public boolean isHosting() {
         return active != null;
     }
@@ -129,15 +95,6 @@ public final class P2pHostSession {
     public AccessPolicy activePolicy() {
         ActiveSession session = active;
         return session != null ? session.policy : null;
-    }
-
-    public int getLanPort() {
-        IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
-        return server != null && server.isPublished() ? server.getPort() : -1;
-    }
-
-    public Optional<UpnpPortMapper.Mapping> getDirectMapping() {
-        return upnpPortMapper.getActiveMapping();
     }
 
     public HostStatus hostStatus() {
@@ -151,21 +108,6 @@ public final class P2pHostSession {
         }
         HostStatus.OnlineState state = session.ready ? HostStatus.OnlineState.READY : HostStatus.OnlineState.STARTING;
         return HostStatus.of(state, session.port, published, lanPort);
-    }
-
-    /** Client thread only. Stops online hosting first. */
-    public boolean startLanOnly(GameType gameType, boolean allowCommands, int requestedPort) {
-        stopHosting();
-        IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
-        if (server == null) {
-            return false;
-        }
-        int port = server.isPublished() ? server.getPort() : (requestedPort > 0 ? requestedPort : HttpUtil.getAvailablePort());
-        if (!server.isPublished() && !server.publishServer(gameType, allowCommands, port)) {
-            SculkLink.LOGGER.warn("Failed to publish integrated server on port {}", port);
-            return false;
-        }
-        return true;
     }
 
     public CompletableFuture<HostStatus> startHosting(HostOptions options, AccessPolicy policy) {

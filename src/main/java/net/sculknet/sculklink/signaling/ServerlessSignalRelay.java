@@ -200,6 +200,7 @@ public final class ServerlessSignalRelay implements AutoCloseable {
                     }
                     if (code < 200 || code >= 300) {
                         SculkLink.LOGGER.warn("Serverless signal relay POST {} returned HTTP {}", message.type(), code);
+                        throw new IllegalStateException("Signal relay rejected the message (HTTP " + code + ")");
                     }
                 });
         } catch (Exception e) {

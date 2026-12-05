@@ -11,6 +11,7 @@ import net.sculknet.sculklink.mojang.FriendsApiClient;
 import net.sculknet.sculklink.mojang.FriendsAccessPolicy;
 import net.sculknet.sculklink.mojang.FriendsManager;
 import net.sculknet.sculklink.network.P2pClientConnector;
+import net.sculknet.sculklink.network.HostDiscoveryService;
 import net.sculknet.sculklink.signaling.SignalingClient;
 import net.sculknet.sculklink.transport.P2pHostSession;
 import net.sculknet.sculklink.transport.UpnpPortMapper;
@@ -47,6 +48,7 @@ public final class SculkLink {
     private static P2pHostSession hostSession;
     private static FriendsAccessPolicy friendsAccessPolicy;
     private static P2pClientConnector clientConnector;
+    private static HostDiscoveryService hostDiscoveryService;
 
     private static boolean initialized;
     private static boolean servicesStarted;
@@ -103,7 +105,8 @@ public final class SculkLink {
             }
         });
         clientConnector = new P2pClientConnector(signalingClient, webRtcPeerManager);
-        ApiAccess.install(new SculkLinkApiImpl(hostSession, clientConnector));
+        hostDiscoveryService = new HostDiscoveryService(signalingClient);
+        ApiAccess.install(new SculkLinkApiImpl(hostSession, clientConnector, hostDiscoveryService));
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -142,6 +145,11 @@ public final class SculkLink {
         runQuietly("client bridge", () -> {
             if (clientConnector != null) {
                 clientConnector.close();
+            }
+        });
+        runQuietly("host discovery", () -> {
+            if (hostDiscoveryService != null) {
+                hostDiscoveryService.close();
             }
         });
         closeQuietly("WebRTC manager", webRtcPeerManager);
@@ -199,9 +207,7 @@ public final class SculkLink {
         return friendsManager;
     }
 
-    public static SignalingClient getSignalingClient() {
-        return signalingClient;
-    }
+
 
     public static P2pHostSession getHostSession() {
         return hostSession;
@@ -211,7 +217,5 @@ public final class SculkLink {
         return friendsAccessPolicy;
     }
 
-    public static P2pClientConnector getClientConnector() {
-        return clientConnector;
-    }
+
 }

@@ -22,8 +22,8 @@ import net.minecraft.world.level.GameType;
 import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.api.HostGameMode;
 import net.sculknet.sculklink.api.HostOptions;
-import net.sculknet.sculklink.transport.P2pHostSession;
-import net.sculknet.sculklink.transport.P2pHostSession.MultiplayerScope;
+import net.sculknet.sculklink.api.HostStatus;
+import net.sculknet.sculklink.api.SculkLinkApi;
 
 import java.util.Arrays;
 
@@ -43,6 +43,23 @@ public final class HostWorldScreen extends Screen {
     private static final Component INVALID_PORT = Component.translatable("lanServer.port.invalid", PORT_LOWER_BOUND, PORT_HIGHER_BOUND);
     private static final Component APPLY_CHANGES = Component.translatable("menu.multiplayerOptions.applyChanges");
     private static final ResourceLocation INWORLD_LIST_BG = ResourceLocation.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
+
+    private enum MultiplayerScope {
+        OFF("menu.multiplayerOptions.network.off", "menu.multiplayerOptions.network.off.tooltip"),
+        LAN("menu.multiplayerOptions.network.lan", "menu.multiplayerOptions.network.lan.tooltip"),
+        ONLINE("menu.multiplayerOptions.network.online", "menu.multiplayerOptions.network.online.tooltip");
+        private final String nameKey;
+        private final String tooltipKey;
+        MultiplayerScope(String nameKey, String tooltipKey) { this.nameKey = nameKey; this.tooltipKey = tooltipKey; }
+        String nameKey() { return nameKey; }
+        String tooltipKey() { return tooltipKey; }
+    }
+
+    private static MultiplayerScope currentScope(IntegratedServer server) {
+        HostStatus status = SculkLinkApi.get().hostStatus();
+        if (status.onlineState() != HostStatus.OnlineState.OFFLINE) return MultiplayerScope.ONLINE;
+        return server.isPublished() ? MultiplayerScope.LAN : MultiplayerScope.OFF;
+    }
 
     private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this);
     private final Screen parent;
@@ -71,8 +88,7 @@ public final class HostWorldScreen extends Screen {
             return;
         }
 
-        P2pHostSession session = SculkLink.getHostSession();
-        this.initialScope = session.getScope();
+        this.initialScope = currentScope(server);
         this.wantedScope = this.initialScope;
         if (server.isPublished() && server.getPort() > 0) {
             this.port = server.getPort();
@@ -165,7 +181,7 @@ public final class HostWorldScreen extends Screen {
             return;
         }
         this.minecraft.setScreen(null);
-        P2pHostSession session = SculkLink.getHostSession();
+        SculkLinkApi api = SculkLinkApi.get();
 
         if (this.gameMode != this.initialGameMode) {
             server.setDefaultGameType(this.gameMode);
@@ -176,15 +192,17 @@ public final class HostWorldScreen extends Screen {
         if (this.wantedScope != this.initialScope) {
             switch (this.wantedScope) {
                 case OFF -> {
-                    session.stopHosting();
+                    api.stopOnlineHosting();
                     sendChatMessage(Component.translatable("menu.multiplayerOptions.publish.stopped"));
                 }
                 case LAN -> {
-                    boolean ok = session.startLanOnly(this.gameMode, this.commands, this.port);
+                    api.stopOnlineHosting();
+                    int lanPort = this.port > 0 ? this.port : HttpUtil.getAvailablePort();
+                    boolean ok = server.isPublished() || server.publishServer(this.gameMode, this.commands, lanPort);
                     sendChatMessage(ok
                         ? Component.translatable(
                             "menu.multiplayerOptions.publish.started.lan",
-                            ComponentUtils.copyOnClickText(String.valueOf(session.getLanPort()))
+                            ComponentUtils.copyOnClickText(String.valueOf(server.getPort()))
                         )
                         : Component.translatable("commands.publish.failed"));
                 }
@@ -193,7 +211,7 @@ public final class HostWorldScreen extends Screen {
                         .withGameMode(toHostGameMode(this.gameMode))
                         .withAllowCommands(this.commands)
                         .withPort(this.port >= PORT_LOWER_BOUND && this.port <= PORT_HIGHER_BOUND ? this.port : 0);
-                    session.startHosting(options, SculkLink.getFriendsAccessPolicy()).whenComplete((status, err) -> {
+                    api.startHosting(options, SculkLink.getFriendsAccessPolicy()).whenComplete((status, err) -> {
                         if (err != null) {
                             SculkLink.LOGGER.warn("Could not start SculkLink hosting: {}", err.getMessage());
                             sendChatMessage(Component.translatable("commands.publish.failed"));

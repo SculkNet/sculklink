@@ -8,6 +8,9 @@ import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.sculknet.sculklink.api.JoinAttempt;
+import net.sculknet.sculklink.api.HostDiscovery;
+import net.sculknet.sculklink.api.HostDiscoveryListener;
+import net.sculknet.sculklink.api.SculkLinkApi;
 import net.sculknet.sculklink.api.SculkLinkException;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.CommonComponents;
@@ -19,6 +22,9 @@ import net.sculknet.sculklink.mojang.FriendModels.ActionResult;
 import net.sculknet.sculklink.mojang.FriendModels.FriendData;
 import net.sculknet.sculklink.mojang.FriendModels.FriendDto;
 import net.sculknet.sculklink.mojang.FriendsApiClient;
+import net.sculknet.sculklink.mojang.FriendsManager;
+import java.util.List;
+import java.util.UUID;
 import org.lwjgl.glfw.GLFW;
 
 public final class FriendsScreen extends Screen implements FriendsListPanel.Actions {
@@ -35,6 +41,7 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
 
     private boolean showRequestsTab;
     private boolean actionInFlight;
+    private HostDiscovery hostDiscovery;
     private int presenceRefreshTicks;
     private AddFriendWidget addFriendWidget;
     private Component statusBanner = Component.empty();
@@ -76,9 +83,13 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
     @Override
     protected void init() {
         SculkLink.getFriendsManager().addChangeListener(changeListener);
-        SculkLink.getFriendsManager().refreshAsync();
-        SculkLink.getSignalingClient().acquireRelay("friends-ui")
-            .thenRun(() -> SculkLink.getFriendsManager().queryOnlineFriendsForHosting());
+        // Query again once friends and presence are loaded, so no host is missed.
+        SculkLink.getFriendsManager().refreshAsync().thenRun(() -> Minecraft.getInstance().execute(() -> {
+            if (Minecraft.getInstance().screen == this) {
+                openHostDiscovery();
+            }
+        }));
+        openHostDiscovery();
 
         this.contentLeft = (this.width - OVERLAY_WIDTH) / 2;
         this.contentHeight = Math.max(120, this.height - 80);
@@ -106,6 +117,29 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
         }
 
         refreshRowButtons();
+    }
+
+    private void openHostDiscovery() {
+        if (hostDiscovery != null) {
+            hostDiscovery.close();
+        }
+        FriendsManager friends = SculkLink.getFriendsManager();
+        friends.clearSignaledHosting();
+        List<UUID> candidates = friends.hostingCandidates();
+        if (candidates.size() > SculkLinkApi.MAX_DISCOVERY_PROFILES) {
+            candidates = candidates.subList(0, SculkLinkApi.MAX_DISCOVERY_PROFILES);
+        }
+        hostDiscovery = SculkLinkApi.get().findOnlineHosts(candidates, new HostDiscoveryListener() {
+            @Override
+            public void hostOnline(UUID profileId) {
+                friends.onDiscoveredHost(profileId, true);
+            }
+
+            @Override
+            public void hostOffline(UUID profileId) {
+                friends.onDiscoveredHost(profileId, false);
+            }
+        });
     }
 
     private void refreshRowButtons() {
@@ -253,7 +287,7 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
         actionInFlight = true;
         listPanel.setButtonsEnabled(false);
         setStatus(Component.translatable("sculklink.ui.friends.connecting", friend.name()), 0x55FFFF);
-        JoinAttempt attempt = SculkLink.getClientConnector().prepareJoin(friend.profileId());
+        JoinAttempt attempt = SculkLinkApi.get().prepareJoin(friend.profileId());
         attempt.ready().whenComplete((address, err) -> {
             actionInFlight = false;
             listPanel.setButtonsEnabled(true);
@@ -495,7 +529,10 @@ public final class FriendsScreen extends Screen implements FriendsListPanel.Acti
     @Override
     public void removed() {
         SculkLink.getFriendsManager().removeChangeListener(changeListener);
-        SculkLink.getSignalingClient().releaseRelay("friends-ui");
+        if (hostDiscovery != null) {
+            hostDiscovery.close();
+            hostDiscovery = null;
+        }
         super.removed();
     }
 

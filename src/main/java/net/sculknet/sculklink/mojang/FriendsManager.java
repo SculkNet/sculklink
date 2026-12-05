@@ -191,16 +191,30 @@ public final class FriendsManager implements AutoCloseable {
         }
     }
 
-    public void queryOnlineFriendsForHosting() {
+    public List<UUID> hostingCandidates() {
+        List<UUID> candidates = new java.util.ArrayList<>();
+        for (PresenceStatusDto dto : presenceMap.values()) {
+            if (dto.profileId() != null && canBeHosting(dto.status()) && isFriend(dto.profileId())) {
+                candidates.add(dto.profileId());
+            }
+        }
+        return candidates;
+    }
+
+    public void clearSignaledHosting() {
         if (!signaledHostingProfiles.isEmpty()) {
             signaledHostingProfiles.clear();
             notifyChanged();
         }
-        P2pSignalMessage query = P2pSignalMessage.hostQuery();
-        for (PresenceStatusDto dto : presenceMap.values()) {
-            if (dto.profileId() != null && canBeHosting(dto.status()) && isFriend(dto.profileId())) {
-                signalingClient.sendClientMessage(dto.profileId(), query);
-            }
+    }
+
+    public void onDiscoveredHost(UUID profileId, boolean online) {
+        if (profileId == null || !isFriend(profileId)) {
+            return;
+        }
+        boolean changed = online ? signaledHostingProfiles.add(profileId) : signaledHostingProfiles.remove(profileId);
+        if (changed) {
+            notifyChanged();
         }
     }
 
