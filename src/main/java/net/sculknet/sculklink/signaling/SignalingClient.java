@@ -22,6 +22,7 @@ import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -52,6 +53,7 @@ public final class SignalingClient implements AutoCloseable {
     private static final long MAX_RECONNECT_MS = 60_000L;
     private static final Duration TURN_CACHE = Duration.ofMinutes(50);
     private static final int MAX_TURN_URLS = 8;
+    private static final int MAX_TURN_SERVERS = 4;
     private static final int MAX_FRAME_BYTES = 64 * 1024;
 
     private final HttpClient httpClient;
@@ -81,7 +83,7 @@ public final class SignalingClient implements AutoCloseable {
     private volatile CachedTurn cachedTurn;
     private final Object turnLock = new Object();
     // Guarded by turnLock. Callers for the same profile share one request.
-    private CompletableFuture<RTCIceServer> turnRequest;
+    private CompletableFuture<List<RTCIceServer>> turnRequest;
     private UUID turnRequestProfile;
     private ScheduledFuture<?> pingTask;
 
@@ -170,11 +172,11 @@ public final class SignalingClient implements AutoCloseable {
         return localProfileIdSupplier.get();
     }
 
-    public CompletableFuture<RTCIceServer> requestTurnAuth() {
+    public CompletableFuture<List<RTCIceServer>> requestTurnAuth() {
         CachedTurn cached = cachedTurn;
         UUID profileId = localProfileIdSupplier.get();
         if (cached != null && cached.profileId().equals(profileId) && Instant.now().isBefore(cached.expiresAt())) {
-            return CompletableFuture.completedFuture(cached.iceServer());
+            return CompletableFuture.completedFuture(cached.iceServers());
         }
         synchronized (turnLock) {
             if (turnRequest == null || turnRequest.isDone() || !Objects.equals(turnRequestProfile, profileId)) {
@@ -185,37 +187,57 @@ public final class SignalingClient implements AutoCloseable {
         }
     }
 
-    public CompletableFuture<RTCIceServer> requestOptionalTurnAuth() {
-        return requestTurnAuth().handle((turnServer, err) -> {
+    public CompletableFuture<List<RTCIceServer>> requestOptionalTurnAuth() {
+        return requestTurnAuth().handle((turnServers, err) -> {
             if (err != null) {
                 SculkLink.LOGGER.warn("TURN credentials unavailable ({}), proceeding with STUN only", err.getMessage());
+                return List.of();
             }
-            return turnServer;
+            return turnServers;
         });
     }
 
-    private CompletableFuture<RTCIceServer> fetchTurnAuth(UUID profileId) {
+    private CompletableFuture<List<RTCIceServer>> fetchTurnAuth(UUID profileId) {
         return relay.turnServers().thenApply(servers -> {
+            List<RTCIceServer> turnServers = new ArrayList<>();
             for (JsonElement element : servers) {
-                JsonObject server = element.getAsJsonObject();
-                if (!server.has("username") || !server.has("credential")) continue;
-                RTCIceServer ice = new RTCIceServer();
-                ice.username = server.get("username").getAsString();
-                ice.password = server.get("credential").getAsString();
-                JsonElement urls = server.get("urls");
-                for (JsonElement url : urls.isJsonArray() ? urls.getAsJsonArray() : singleton(urls)) {
-                    String value = url.getAsString();
-                    if (ice.urls.size() < MAX_TURN_URLS && (value.startsWith("turn:") || value.startsWith("turns:"))) {
-                        ice.urls.add(value);
-                    }
-                }
-                if (!ice.urls.isEmpty()) {
-                    cachedTurn = new CachedTurn(profileId, ice, Instant.now().plus(TURN_CACHE));
-                    return ice;
-                }
+                if (turnServers.size() == MAX_TURN_SERVERS) break;
+                RTCIceServer ice = parseTurnServer(element);
+                if (ice != null) turnServers.add(ice);
             }
-            throw new IllegalStateException("TURN credential response has no TURN servers");
+            if (turnServers.isEmpty()) {
+                throw new IllegalStateException("TURN credential response has no TURN servers");
+            }
+            List<RTCIceServer> result = List.copyOf(turnServers);
+            cachedTurn = new CachedTurn(profileId, result, Instant.now().plus(TURN_CACHE));
+            return result;
         });
+    }
+
+    private static RTCIceServer parseTurnServer(JsonElement element) {
+        if (!element.isJsonObject()) return null;
+        JsonObject server = element.getAsJsonObject();
+        String username = nonEmptyString(server.get("username"));
+        String credential = nonEmptyString(server.get("credential"));
+        JsonElement urls = server.get("urls");
+        if (username == null || credential == null || urls == null) return null;
+        RTCIceServer ice = new RTCIceServer();
+        ice.username = username;
+        ice.password = credential;
+        for (JsonElement url : urls.isJsonArray() ? urls.getAsJsonArray() : singleton(urls)) {
+            String value = nonEmptyString(url);
+            if (value != null && ice.urls.size() < MAX_TURN_URLS
+                && (value.startsWith("turn:") || value.startsWith("turns:"))) {
+                ice.urls.add(value);
+            }
+        }
+        return ice.urls.isEmpty() ? null : ice;
+    }
+
+    private static String nonEmptyString(JsonElement element) {
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) return null;
+        String value = element.getAsString();
+        return value.isEmpty() ? null : value;
     }
 
     private static JsonArray singleton(JsonElement element) {
@@ -467,7 +489,7 @@ public final class SignalingClient implements AutoCloseable {
         executor.shutdownNow();
     }
 
-    private record CachedTurn(UUID profileId, RTCIceServer iceServer, Instant expiresAt) {
+    private record CachedTurn(UUID profileId, List<RTCIceServer> iceServers, Instant expiresAt) {
     }
 
     private final class WsListener implements WebSocket.Listener {

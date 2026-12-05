@@ -34,7 +34,7 @@ A `stunServers` list that still holds the old Google and Cloudflare default is r
 
 By default, SculkLink uses the Cloudflare Worker relay at `https://sculklink-relay.salad-4fe.workers.dev` with on-demand WebSocket connections and no message storage.
 
-If you want to host your own relay, deploy the Worker from the SculkRelay repository, then set `signalRelayUrl` on every client:
+Modpack makers can run their own relay. Deploy [SculkRelay](https://github.com/SculkNet/sculkrelay) to your own Cloudflare account, then ship `signalRelayUrl` in the pack's `config/sculklink.json`:
 
 ```json
 {
@@ -42,9 +42,9 @@ If you want to host your own relay, deploy the Worker from the SculkRelay reposi
 }
 ```
 
-Both the host and joining clients must use the same `signalRelayUrl`. It must use HTTPS, except for `localhost` and `127.0.0.1`, and the relay must speak SculkLink relay protocol v2. Generic servers such as ntfy do not.
+The URL must use HTTPS, except for `localhost` and `127.0.0.1`. All players who play together must use the same relay. The relay must speak SculkLink relay protocol v2. Generic servers such as ntfy do not.
 
-If its operator configures a TURN key, the SculkRelay Worker also issues TURN credentials to signed-in players. TURN relays game and voice traffic when no direct connection works.
+TURN credentials come from that relay. It can use a Cloudflare TURN key, your own coturn server, or both. TURN relays game and voice traffic when no direct connection works.
 
 ## Native Libraries Directory
 

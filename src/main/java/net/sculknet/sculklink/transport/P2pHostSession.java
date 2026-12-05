@@ -660,11 +660,11 @@ public final class P2pHostSession {
         }
         // Set under the same lock before the phase became ACCEPTED.
         peer.turn.copy()
-            .completeOnTimeout(null, TURN_WAIT_SECONDS, TimeUnit.SECONDS)
-            .thenAccept(turnServer -> openConnection(session, peer, offerSdp, turnServer));
+            .completeOnTimeout(List.of(), TURN_WAIT_SECONDS, TimeUnit.SECONDS)
+            .thenAccept(turnServers -> openConnection(session, peer, offerSdp, turnServers));
     }
 
-    private void openConnection(ActiveSession session, HostPeer peer, String offerSdp, RTCIceServer turnServer) {
+    private void openConnection(ActiveSession session, HostPeer peer, String offerSdp, List<RTCIceServer> turnServers) {
         List<Integer> udpPorts;
         synchronized (lock) {
             if (peer.phase != Phase.NEGOTIATING) {
@@ -674,7 +674,7 @@ public final class P2pHostSession {
         }
         WebRtcPeerManager.Peer connection;
         try {
-            connection = webRtcPeerManager.answer(offerSdp, turnServer, udpPorts, new WebRtcPeerManager.PeerEvents() {
+            connection = webRtcPeerManager.answer(offerSdp, turnServers, udpPorts, new WebRtcPeerManager.PeerEvents() {
                 @Override
                 public void onChannelOpen(int udpPort, PeerChannel channel) {
                     onHostChannel(session, peer, udpPort, channel);
@@ -970,7 +970,7 @@ public final class P2pHostSession {
         byte[] transcript;
         SealedSession sealed;
         List<Integer> udpPorts = List.of();
-        CompletableFuture<RTCIceServer> turn;
+        CompletableFuture<List<RTCIceServer>> turn;
         ScheduledFuture<?> deadline;
         WebRtcPeerManager.Peer connection;
 

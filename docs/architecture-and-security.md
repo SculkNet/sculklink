@@ -75,6 +75,8 @@ The relay URL must use HTTPS, except for `localhost` and `127.0.0.1`.
 | `POST /v2/send` | One message to 1 to 64 profiles. The relay adds the sender and a timestamp. |
 | `POST /v2/turn` | TURN credentials, cached by the client for at most 50 minutes. |
 
+The relay issues TURN credentials from a Cloudflare TURN key, a coturn server of its operator, or both. The client uses at most 4 TURN server entries and skips invalid ones.
+
 The client rejects frames above 16 KB and drops messages whose timestamp differs from local time by more than 120 seconds. Idle clients hold no WebSocket. It is open during hosting, host discovery, and a join handshake, and closes 60 seconds after the last of these ends.
 
 Mojang's signaling service still carries presence and friend updates. SculkLink ignores peer messages from it.

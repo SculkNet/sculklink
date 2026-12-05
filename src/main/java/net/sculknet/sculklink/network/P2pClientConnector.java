@@ -138,7 +138,7 @@ public final class P2pClientConnector implements AutoCloseable {
         private boolean relayHeld;
         private LocalTcpBridge tcpBridge;
         private ScheduledFuture<?> timeout;
-        private CompletableFuture<RTCIceServer> turn;
+        private CompletableFuture<List<RTCIceServer>> turn;
         private int creationsInFlight;
         private boolean closedPosted;
 
@@ -286,22 +286,22 @@ public final class P2pClientConnector implements AutoCloseable {
                     .limit(SealedPayload.MAX_UDP_PORTS)
                     .toList()
                 : List.of();
-            CompletableFuture<RTCIceServer> pendingTurn;
+            CompletableFuture<List<RTCIceServer>> pendingTurn;
             synchronized (this) {
                 pendingTurn = turn;
             }
             pendingTurn.copy()
-                .completeOnTimeout(null, TURN_WAIT_SECONDS, TimeUnit.SECONDS)
-                .thenAccept(turnServer -> openConnection(turnServer, udpPorts));
+                .completeOnTimeout(List.of(), TURN_WAIT_SECONDS, TimeUnit.SECONDS)
+                .thenAccept(turnServers -> openConnection(turnServers, udpPorts));
         }
 
-        private void openConnection(RTCIceServer turnServer, List<Integer> udpPorts) {
+        private void openConnection(List<RTCIceServer> turnServers, List<Integer> udpPorts) {
             if (!beginCreation()) {
                 return;
             }
             WebRtcPeerManager.Peer created = null;
             try {
-                created = webRtcPeerManager.offer(turnServer, udpPorts, new WebRtcPeerManager.PeerEvents() {
+                created = webRtcPeerManager.offer(turnServers, udpPorts, new WebRtcPeerManager.PeerEvents() {
                     @Override
                     public void onChannelOpen(int udpPort, PeerChannel channel) {
                         if (udpPort == WebRtcPeerManager.GAME_CHANNEL) {

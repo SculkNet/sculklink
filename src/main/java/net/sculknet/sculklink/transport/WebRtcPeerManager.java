@@ -96,8 +96,8 @@ public final class WebRtcPeerManager implements AutoCloseable {
         }
     }
 
-    public Peer offer(RTCIceServer turnServer, List<Integer> udpPorts, PeerEvents events) {
-        Peer peer = createPeer(turnServer, Map.of(), events);
+    public Peer offer(List<RTCIceServer> turnServers, List<Integer> udpPorts, PeerEvents events) {
+        Peer peer = createPeer(turnServers, Map.of(), events);
         try {
             peer.call(pc -> {
                 peer.createChannel(pc, DATA_CHANNEL_LABEL, GAME_CHANNEL);
@@ -113,13 +113,13 @@ public final class WebRtcPeerManager implements AutoCloseable {
         return peer;
     }
 
-    public Peer answer(String offerSdp, RTCIceServer turnServer, List<Integer> udpPorts, PeerEvents events) {
+    public Peer answer(String offerSdp, List<RTCIceServer> turnServers, List<Integer> udpPorts, PeerEvents events) {
         Map<String, Integer> expected = new HashMap<>();
         expected.put(DATA_CHANNEL_LABEL, GAME_CHANNEL);
         for (int port : udpPorts) {
             expected.put(UDP_CHANNEL_PREFIX + port, port);
         }
-        Peer peer = createPeer(turnServer, expected, events);
+        Peer peer = createPeer(turnServers, expected, events);
         try {
             peer.call(pc -> pc.setRemoteDescription(
                 new RTCSessionDescription(RTCSdpType.OFFER, offerSdp),
@@ -141,22 +141,20 @@ public final class WebRtcPeerManager implements AutoCloseable {
         return peer;
     }
 
-    private Peer createPeer(RTCIceServer turnServer, Map<String, Integer> expectedChannels, PeerEvents events) {
+    private Peer createPeer(List<RTCIceServer> turnServers, Map<String, Integer> expectedChannels, PeerEvents events) {
         if (!isAvailable()) {
             throw new IllegalStateException("WebRTC native runtime unavailable");
         }
         RTCConfiguration config = new RTCConfiguration();
         config.iceTransportPolicy = RTCIceTransportPolicy.ALL;
-        if (turnServer != null) {
-            config.iceServers.add(turnServer);
-        }
+        config.iceServers.addAll(turnServers);
         for (String stun : SculkLink.getConfig().stunServers) {
             RTCIceServer server = new RTCIceServer();
             server.urls.add(stun);
             config.iceServers.add(server);
         }
         Peer peer = new Peer(expectedChannels, events,
-            new GatheringTarget(SculkLink.getConfig().stunServers, turnServer != null));
+            new GatheringTarget(SculkLink.getConfig().stunServers, turnServers));
         synchronized (this) {
             if (closed || factory == null) {
                 throw new IllegalStateException("WebRTC is shut down");
@@ -199,14 +197,21 @@ public final class WebRtcPeerManager implements AutoCloseable {
     /** WebRTC drops repeated addresses, so with several STUN servers the time limit can apply. */
     private static final class GatheringTarget {
         private final int stunServers;
-        private final boolean relayWanted;
+        private final int turnServers;
+        private final Map<String, Integer> turnServerByUrl = new HashMap<>();
         private final Set<String> answered = new HashSet<>();
+        private final Set<Integer> relayServers = new HashSet<>();
         private boolean reflexiveSeen;
         private boolean relaySeen;
 
-        GatheringTarget(List<String> configured, boolean relayWanted) {
+        GatheringTarget(List<String> configured, List<RTCIceServer> turn) {
             this.stunServers = (int) configured.stream().distinct().count();
-            this.relayWanted = relayWanted;
+            this.turnServers = turn.size();
+            for (int i = 0; i < turn.size(); i++) {
+                for (String url : turn.get(i).urls) {
+                    turnServerByUrl.put(url, i);
+                }
+            }
         }
 
         synchronized boolean add(RTCIceCandidate candidate) {
@@ -217,9 +222,17 @@ public final class WebRtcPeerManager implements AutoCloseable {
                 }
             } else if (candidate.sdp.contains(" typ relay")) {
                 relaySeen = true;
+                Integer server = candidate.serverUrl == null ? null : turnServerByUrl.get(candidate.serverUrl);
+                if (server != null) {
+                    relayServers.add(server);
+                }
             }
             boolean stunDone = stunServers == 1 ? reflexiveSeen : answered.size() >= stunServers;
-            return stunDone && (!relayWanted || relaySeen);
+            // Without a server URL on the candidate, one relay candidate has to do.
+            boolean relayDone = turnServers == 0
+                || relayServers.size() >= turnServers
+                || (relaySeen && relayServers.isEmpty() && turnServers == 1);
+            return stunDone && relayDone;
         }
     }
 
