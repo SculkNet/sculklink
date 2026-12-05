@@ -1,5 +1,8 @@
 # Changelog
 
-## 0.1.0
+## 0.2.0
 
-- Initial setup for Minecraft 1.21.1 (Fabric and NeoForge).
+- Public addon API in `net.sculknet.sculklink.api`.
+- Signaling protocol v2: relay login and joins use Mojang profile keys. Not compatible with 0.1.0 or the v1 relay.
+- Security hardening of hosting, joining, local bridges and the native library download.
+- Removed UPnP and the unused `preferDirectP2p` setting.

@@ -2,7 +2,7 @@ mod:
   id: "sculklink"
   name: "SculkLink"
   group: "net.sculknet"
-  version: "0.1.0"
+  version: "0.2.0"
   description: "Mojang native friendlist and hybrid P2P multiplayer for Minecraft."
   authors: "SculkNet"
   license: "RSL-1.0"

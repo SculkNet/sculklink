@@ -18,14 +18,14 @@ The Maven publications are not in a release repository yet. These are the coordi
 
 | Loader | Maven coordinates |
 | --- | --- |
-| Fabric | `net.sculknet:sculklink:0.1.0+1.21.1-fabric` |
-| NeoForge | `net.sculknet:sculklink:0.1.0+1.21.1-neoforge` |
+| Fabric | `net.sculknet:sculklink:0.2.0+1.21.1-fabric` |
+| NeoForge | `net.sculknet:sculklink:0.2.0+1.21.1-neoforge` |
 
 Fabric (Loom):
 
 ```kotlin
 dependencies {
-    modCompileOnly("net.sculknet:sculklink:0.1.0+1.21.1-fabric")
+    modCompileOnly("net.sculknet:sculklink:0.2.0+1.21.1-fabric")
     // Use modImplementation for a required dependency.
 }
 ```
@@ -34,7 +34,7 @@ NeoForge (ModDevGradle):
 
 ```kotlin
 dependencies {
-    compileOnly("net.sculknet:sculklink:0.1.0+1.21.1-neoforge")
+    compileOnly("net.sculknet:sculklink:0.2.0+1.21.1-neoforge")
     // Use implementation for a required dependency.
 }
 ```
