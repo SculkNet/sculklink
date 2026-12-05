@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -41,10 +42,10 @@ public final class FriendsApiClient {
         this.tokenSupplier = tokenSupplier;
     }
 
-    public FriendData fetchFriends() {
+    public Optional<FriendData> fetchFriends() {
         String token = tokenSupplier.get();
         if (!isValidToken(token) || Instant.now().isBefore(cooldownUntil)) {
-            return friendsCache;
+            return Optional.empty();
         }
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(discovery.getEndpoints().getFriends()))
@@ -52,33 +53,35 @@ public final class FriendsApiClient {
                 .header("Authorization", "Bearer " + token)
                 .header("Accept", "application/json")
                 .GET();
-            if (friendsEtag != null) {
-                builder.header("If-None-Match", friendsEtag);
+            String etag = friendsEtag;
+            if (etag != null) {
+                builder.header("If-None-Match", etag);
             }
             HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 304) {
-                return friendsCache;
+            if (response.statusCode() == 304 && etag != null) {
+                return Optional.of(friendsCache);
             }
             if (response.statusCode() == 429) {
                 cooldownUntil = Instant.now().plusSeconds(15);
                 SculkLink.LOGGER.warn("Mojang friends API rate-limited (429)");
-                return friendsCache;
+                return Optional.empty();
             }
             if (response.statusCode() != 200) {
                 SculkLink.LOGGER.warn("Mojang friends API returned HTTP {}", response.statusCode());
-                return friendsCache;
+                return Optional.empty();
             }
-            response.headers().firstValue("ETag").ifPresent(etag -> friendsEtag = etag);
             JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
             friendsCache = new FriendData(
                 parseFriendList(body.getAsJsonArray("friends")),
                 parseFriendList(body.getAsJsonArray("incomingRequests")),
                 parseFriendList(body.getAsJsonArray("outgoingRequests"))
             );
-            return friendsCache;
+            // Keep the tag only for a list that was read in full.
+            friendsEtag = response.headers().firstValue("ETag").orElse(null);
+            return Optional.of(friendsCache);
         } catch (Exception e) {
             SculkLink.LOGGER.warn("Failed to fetch Mojang friends list", e);
-            return friendsCache;
+            return Optional.empty();
         }
     }
 

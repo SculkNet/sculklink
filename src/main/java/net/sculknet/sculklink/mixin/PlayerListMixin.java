@@ -28,7 +28,7 @@ public abstract class PlayerListMixin {
         SculkLink.LOGGER.warn("Rejected login from {} ({}): not allowed by the active SculkLink access policy", profile.getName(), connectingId);
         boolean friendsPolicy = session.activePolicy() == SculkLink.getFriendsAccessPolicy();
         cir.setReturnValue(Component.literal(friendsPolicy
-            ? "You must be on the host's Mojang Friends List to join this world."
+            ? "The host could not confirm that you are on their Mojang Friends List."
             : "You do not have access to this world."));
     }
 }

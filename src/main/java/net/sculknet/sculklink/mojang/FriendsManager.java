@@ -24,6 +24,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public final class FriendsManager implements AutoCloseable {
+    private static final long MAX_SNAPSHOT_AGE_MS = 10 * 60 * 1000L;
+
     private final FriendsApiClient apiClient;
     private final SignalingClient signalingClient;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -33,6 +35,10 @@ public final class FriendsManager implements AutoCloseable {
     });
 
     private volatile FriendData friendData = FriendData.empty();
+    // Wall clock, so time in system sleep counts. 0 means never.
+    private volatile long confirmedAt;
+    // Removals that no fetch has confirmed. True once Mojang answered the removal request.
+    private final Map<UUID, Boolean> localRemovals = new ConcurrentHashMap<>();
     private final Map<UUID, PresenceStatusDto> presenceMap = new ConcurrentHashMap<>();
     private final Set<UUID> signaledHostingProfiles = ConcurrentHashMap.newKeySet();
     private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
@@ -104,6 +110,19 @@ public final class FriendsManager implements AutoCloseable {
             }
         }
         return null;
+    }
+
+    /** Null for a locally removed friend, and for everyone when the confirmed list is too old. */
+    public String admittedFriendName(UUID profileId) {
+        if (profileId == null || localRemovals.containsKey(profileId)) {
+            return null;
+        }
+        long confirmed = confirmedAt;
+        long age = System.currentTimeMillis() - confirmed;
+        if (confirmed == 0 || age < 0 || age > MAX_SNAPSHOT_AGE_MS) {
+            return null;
+        }
+        return getFriendName(profileId);
     }
 
     public UUID getProfileIdFromPmid(UUID pmid) {
@@ -289,12 +308,16 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     public CompletableFuture<ActionResult> removeOrDeclineFriendAsync(UUID profileId) {
+        // Deny before Mojang answers.
+        localRemovals.put(profileId, false);
         return CompletableFuture.supplyAsync(() -> {
             ActionResult result = apiClient.removeOrDeclineFriend(profileId);
+            localRemovals.put(profileId, true);
             if (result == ActionResult.SUCCESS) {
                 presenceMap.remove(profileId);
-                pollOnce();
             }
+            // A failed removal also needs a new list before the player is admitted again.
+            pollOnce();
             return result;
         }, poller);
     }
@@ -309,8 +332,12 @@ public final class FriendsManager implements AutoCloseable {
                 notifyChanged();
                 return;
             }
-            FriendData updated = apiClient.fetchFriends();
-            friendData = updated;
+            long requestedAt = System.currentTimeMillis();
+            apiClient.fetchFriends().ifPresent(updated -> {
+                friendData = updated;
+                confirmedAt = requestedAt;
+                localRemovals.values().removeIf(answered -> answered);
+            });
             initialLoadComplete = true;
             pushPresenceOnly(false);
             notifyChanged();
