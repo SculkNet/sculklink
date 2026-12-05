@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +61,8 @@ public final class ServerlessSignalRelay implements AutoCloseable {
     private volatile boolean closed;
     private volatile WebSocket webSocket;
     private volatile CompletableFuture<Void> connectFuture;
+    // Relay executor only. A connection result from an older generation is closed.
+    private long connectGeneration;
 
     public ServerlessSignalRelay(
         HttpClient httpClient,
@@ -97,30 +100,11 @@ public final class ServerlessSignalRelay implements AutoCloseable {
             return CompletableFuture.completedFuture(null);
         }
         CompletableFuture<Void> ready = new CompletableFuture<>();
-        executor.execute(() -> {
-            if (closed || activeLeases.isEmpty()) {
-                ready.complete(null);
-                return;
-            }
-            WebSocket ws = webSocket;
-            if (ws != null && !ws.isOutputClosed() && !ws.isInputClosed()) {
-                ready.complete(null);
-                return;
-            }
-            CompletableFuture<Void> inFlight = connectFuture;
-            if (inFlight != null && !inFlight.isDone()) {
-                inFlight.whenComplete((v, err) -> {
-                    if (err != null) {
-                        ready.completeExceptionally(err);
-                    } else {
-                        ready.complete(null);
-                    }
-                });
-                return;
-            }
-            connectFuture = ready;
-            connectInternal(ready);
-        });
+        try {
+            executor.execute(() -> connectInternal(ready));
+        } catch (RejectedExecutionException e) {
+            ready.complete(null);
+        }
         return ready;
     }
 
@@ -128,6 +112,7 @@ public final class ServerlessSignalRelay implements AutoCloseable {
         if (!activeLeases.isEmpty()) {
             return;
         }
+        connectGeneration++;
         reconnectBackoff.cancel();
         CompletableFuture<Void> inFlight = connectFuture;
         if (inFlight != null && !inFlight.isDone()) {
@@ -208,10 +193,31 @@ public final class ServerlessSignalRelay implements AutoCloseable {
         }
     }
 
+    // Runs only on the relay executor, one attempt at a time.
     private void connectInternal(CompletableFuture<Void> readyFuture) {
         if (closed || activeLeases.isEmpty()) {
             if (readyFuture != null) {
                 readyFuture.complete(null);
+            }
+            return;
+        }
+        WebSocket existing = webSocket;
+        if (existing != null && !existing.isOutputClosed() && !existing.isInputClosed()) {
+            if (readyFuture != null) {
+                readyFuture.complete(null);
+            }
+            return;
+        }
+        CompletableFuture<Void> inFlight = connectFuture;
+        if (inFlight != null && !inFlight.isDone()) {
+            if (readyFuture != null) {
+                inFlight.whenComplete((v, err) -> {
+                    if (err != null) {
+                        readyFuture.completeExceptionally(err);
+                    } else {
+                        readyFuture.complete(null);
+                    }
+                });
             }
             return;
         }
@@ -223,6 +229,9 @@ public final class ServerlessSignalRelay implements AutoCloseable {
             scheduleReconnect();
             return;
         }
+        CompletableFuture<Void> attempt = readyFuture != null ? readyFuture : new CompletableFuture<>();
+        connectFuture = attempt;
+        long generation = ++connectGeneration;
         try {
             String baseUrl = normalizeBaseUrl(relayBaseUrlSupplier.get());
             String wsBase = baseUrl.startsWith("https://")
@@ -234,36 +243,54 @@ public final class ServerlessSignalRelay implements AutoCloseable {
                 .connectTimeout(Duration.ofSeconds(10))
                 .buildAsync(URI.create(wsUrl), new RelayWsListener())
                 .whenComplete((ws, err) -> {
-                    if (err != null) {
-                        SculkLink.LOGGER.warn("Serverless signal relay WebSocket failed: {}", err.getMessage());
-                        if (readyFuture != null) {
-                            readyFuture.completeExceptionally(err);
-                        }
-                        scheduleReconnect();
-                    } else if (closed || activeLeases.isEmpty()) {
-                        try {
-                            ws.sendClose(WebSocket.NORMAL_CLOSURE, "idle");
-                        } catch (RuntimeException e) {
-                            SculkLink.LOGGER.debug("Error closing unused relay WebSocket: {}", e.getMessage());
-                        }
-                        if (readyFuture != null) {
-                            readyFuture.complete(null);
-                        }
-                    } else {
-                        this.webSocket = ws;
-                        reconnectBackoff.reset();
-                        SculkLink.LOGGER.info("Connected to serverless P2P signal relay");
-                        if (readyFuture != null) {
-                            readyFuture.complete(null);
-                        }
+                    try {
+                        executor.execute(() -> onConnectResult(generation, attempt, ws, err));
+                    } catch (RejectedExecutionException e) {
+                        closeQuietly(ws, "shutdown");
+                        attempt.complete(null);
                     }
                 });
         } catch (Exception e) {
             SculkLink.LOGGER.warn("Failed to connect to serverless signal relay", e);
-            if (readyFuture != null) {
-                readyFuture.completeExceptionally(e);
-            }
+            attempt.completeExceptionally(e);
             scheduleReconnect();
+        }
+    }
+
+    // Relay executor only. Close stale sockets, so no message arrives twice.
+    private void onConnectResult(long generation, CompletableFuture<Void> attempt, WebSocket ws, Throwable err) {
+        boolean current = generation == connectGeneration && !closed && !activeLeases.isEmpty();
+        if (err != null) {
+            if (current) {
+                SculkLink.LOGGER.warn("Serverless signal relay WebSocket failed: {}", err.getMessage());
+                attempt.completeExceptionally(err);
+                scheduleReconnect();
+            } else {
+                attempt.complete(null);
+            }
+            return;
+        }
+        WebSocket existing = webSocket;
+        boolean existingOpen = existing != null && !existing.isOutputClosed() && !existing.isInputClosed();
+        if (!current || existingOpen) {
+            closeQuietly(ws, "idle");
+            attempt.complete(null);
+            return;
+        }
+        webSocket = ws;
+        reconnectBackoff.reset();
+        SculkLink.LOGGER.info("Connected to serverless P2P signal relay");
+        attempt.complete(null);
+    }
+
+    private static void closeQuietly(WebSocket ws, String reason) {
+        if (ws == null) {
+            return;
+        }
+        try {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, reason);
+        } catch (RuntimeException e) {
+            SculkLink.LOGGER.debug("Error closing unused relay WebSocket: {}", e.getMessage());
         }
     }
 
@@ -431,22 +458,29 @@ public final class ServerlessSignalRelay implements AutoCloseable {
 
         @Override
         public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
-            if (webSocket == ws) {
-                webSocket = null;
-            }
-            if (!closed) {
-                scheduleReconnect();
-            }
+            onSocketEnded(ws);
             return null;
         }
 
         @Override
         public void onError(WebSocket ws, Throwable error) {
-            if (webSocket == ws) {
-                webSocket = null;
+            onSocketEnded(ws);
+        }
+
+        // A closed stale socket must not start a reconnect.
+        private void onSocketEnded(WebSocket ws) {
+            if (closed) {
+                return;
             }
-            if (!closed) {
-                scheduleReconnect();
+            try {
+                executor.execute(() -> {
+                    if (webSocket == ws) {
+                        webSocket = null;
+                        scheduleReconnect();
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                // The relay is closed.
             }
         }
     }
