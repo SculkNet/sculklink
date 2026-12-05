@@ -22,6 +22,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class FriendsManager implements AutoCloseable {
     private static final long MAX_SNAPSHOT_AGE_MS = 10 * 60 * 1000L;
@@ -39,6 +40,9 @@ public final class FriendsManager implements AutoCloseable {
     private volatile long confirmedAt;
     // Removals that no fetch has confirmed. True once Mojang answered the removal request.
     private final Map<UUID, Boolean> localRemovals = new ConcurrentHashMap<>();
+    // The value changes with each push, so an older fetch cannot lift a newer denial.
+    private final Map<UUID, Long> pushedRemovals = new ConcurrentHashMap<>();
+    private final AtomicLong pushedRemovalCount = new AtomicLong();
     private final Map<UUID, PresenceStatusDto> presenceMap = new ConcurrentHashMap<>();
     private final Set<UUID> signaledHostingProfiles = ConcurrentHashMap.newKeySet();
     private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
@@ -89,7 +93,7 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     public boolean isFriend(UUID profileId) {
-        if (profileId == null) {
+        if (profileId == null || pushedRemovals.containsKey(profileId)) {
             return false;
         }
         for (FriendDto friend : friendData.friends()) {
@@ -112,9 +116,8 @@ public final class FriendsManager implements AutoCloseable {
         return null;
     }
 
-    /** Null for a locally removed friend, and for everyone when the confirmed list is too old. */
     public String admittedFriendName(UUID profileId) {
-        if (profileId == null || localRemovals.containsKey(profileId)) {
+        if (profileId == null || localRemovals.containsKey(profileId) || pushedRemovals.containsKey(profileId)) {
             return null;
         }
         long confirmed = confirmedAt;
@@ -333,10 +336,21 @@ public final class FriendsManager implements AutoCloseable {
                 return;
             }
             long requestedAt = System.currentTimeMillis();
+            Map<UUID, Long> removedBefore = Map.copyOf(pushedRemovals);
+            if (!removedBefore.isEmpty()) {
+                // An unchanged answer would repeat the list from before the removal.
+                apiClient.forgetFriendsTag();
+            }
             apiClient.fetchFriends().ifPresent(updated -> {
                 friendData = updated;
                 confirmedAt = requestedAt;
                 localRemovals.values().removeIf(answered -> answered);
+                for (FriendDto friend : updated.friends()) {
+                    Long removal = removedBefore.get(friend.profileId());
+                    if (removal != null) {
+                        pushedRemovals.remove(friend.profileId(), removal);
+                    }
+                }
             });
             initialLoadComplete = true;
             pushPresenceOnly(false);
@@ -361,6 +375,9 @@ public final class FriendsManager implements AutoCloseable {
     }
 
     private void updatePresenceEntry(PresenceStatusDto dto) {
+        if (pushedRemovals.containsKey(dto.profileId())) {
+            return;
+        }
         PresenceStatusDto previous = presenceMap.put(dto.profileId(), dto);
         if (dto.status() == PresenceStatus.OFFLINE) {
             signaledHostingProfiles.remove(dto.profileId());
@@ -375,10 +392,18 @@ public final class FriendsManager implements AutoCloseable {
         switch (update.updateType()) {
             case ADD -> net.sculknet.sculklink.ui.SculkFriendToast.showRequestReceived(dto.profileId(), dto.name());
             case ACCEPT -> net.sculknet.sculklink.ui.SculkFriendToast.showFriendAdded(dto.profileId(), dto.name());
+            case REMOVE -> denyRemovedFriend(dto.profileId());
             default -> {
             }
         }
         refreshAsync();
+    }
+
+    private void denyRemovedFriend(UUID profileId) {
+        pushedRemovals.put(profileId, pushedRemovalCount.incrementAndGet());
+        presenceMap.remove(profileId);
+        signaledHostingProfiles.remove(profileId);
+        notifyChanged();
     }
 
     private void notifyChanged() {

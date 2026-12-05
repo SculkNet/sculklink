@@ -85,6 +85,10 @@ public final class FriendsApiClient {
         }
     }
 
+    void forgetFriendsTag() {
+        friendsEtag = null;
+    }
+
     public List<PresenceStatusDto> updatePresence(PresenceStatus status) {
         return updatePresence(status, false);
     }

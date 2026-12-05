@@ -120,6 +120,7 @@ The host checks that the active access policy allows the sender that the relay a
 The friends policy uses the last list that Mojang confirmed:
 
 - A friend you remove on this client is denied immediately and stays denied until Mojang sends a new list.
+- A friend that Mojang reports as removed, for example because they removed you, is denied immediately. SculkLink also drops that player's cached presence and hosting state and fetches the list again. The player stays denied until a full list requested after the report shows the friendship.
 - A list older than 10 minutes denies everyone until a fetch succeeds. This stops new discovery replies, joins, and logins.
 
 ## Login on the Integrated Server
