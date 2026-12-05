@@ -21,7 +21,6 @@ public final class SculkLinkConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public boolean sharePresence = true;
-    public boolean preferDirectP2p = true;
     public boolean enableUdpBridge = true;
     public List<Integer> udpBridgePorts = new ArrayList<>(List.of(24454));
     public String signalRelayUrl = DEFAULT_SIGNAL_RELAY_URL;

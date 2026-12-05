@@ -7,7 +7,6 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
 ```json
 {
   "sharePresence": true,
-  "preferDirectP2p": true,
   "enableUdpBridge": true,
   "udpBridgePorts": [
     24454
@@ -24,13 +23,12 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `sharePresence` | `boolean` | `true` | Publishes your online status to Mojang Friends. When `false`, your status is sent as `OFFLINE`. |
-| `preferDirectP2p` | `boolean` | `true` | Has no effect. |
 | `enableUdpBridge` | `boolean` | `true` | Enables unordered WebRTC UDP DataChannels for voice mods such as Simple Voice Chat. |
 | `udpBridgePorts` | `int[]` | `[24454]` | UDP ports bridged over WebRTC. The host offers at most four, and a joining client opens only those also in its own list. |
 | `signalRelayUrl` | `string` | `"https://sculklink-relay.salad-4fe.workers.dev"` | Base URL of the signaling relay and optional TURN credential service. |
-| `stunServers` | `string[]` | Cloudflare STUN | STUN server URIs that WebRTC uses for NAT traversal. |
+| `stunServers` | `string[]` | Cloudflare STUN | List of STUN server URIs used by WebRTC for NAT traversal. |
 
-SculkLink replaces a `stunServers` list that still holds the old Google and Cloudflare default. It does not open router ports and ignores the old `enableUpnp` key.
+A `stunServers` list that still holds the old Google and Cloudflare default is replaced with the new default. SculkLink does not open router ports and ignores the old `enableUpnp` and `preferDirectP2p` keys.
 
 ## Using a Custom Signaling Relay
 
