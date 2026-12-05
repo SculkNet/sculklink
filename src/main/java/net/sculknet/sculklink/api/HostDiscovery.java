@@ -8,8 +8,9 @@ import java.util.concurrent.CompletionStage;
 @Experimental
 public interface HostDiscovery extends AutoCloseable {
     /**
-     * Completes when the initial queries are sent. Fails with NOT_SIGNED_IN, SIGNALING_UNAVAILABLE,
-     * CANCELLED, or SHUTDOWN, and the discovery is then closed.
+     * Completes when the initial queries are sent, even if the discovery was closed right after the
+     * send. Fails with NOT_SIGNED_IN, SIGNALING_UNAVAILABLE, CANCELLED, or SHUTDOWN, and the discovery
+     * is then closed.
      */
     CompletionStage<Void> ready();
 
