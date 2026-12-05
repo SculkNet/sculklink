@@ -19,6 +19,9 @@ import dev.onvoid.webrtc.RTCPeerConnection;
 import dev.onvoid.webrtc.RTCPeerConnectionState;
 import dev.onvoid.webrtc.RTCSdpType;
 import dev.onvoid.webrtc.RTCSessionDescription;
+import dev.onvoid.webrtc.RTCStats;
+import dev.onvoid.webrtc.RTCStatsReport;
+import dev.onvoid.webrtc.RTCStatsType;
 import dev.onvoid.webrtc.SetSessionDescriptionObserver;
 import net.sculknet.sculklink.SculkLink;
 import net.sculknet.sculklink.signaling.SealedPayload;
@@ -448,11 +451,55 @@ public final class WebRtcPeerManager implements AutoCloseable {
 
                 @Override
                 public void onConnectionChange(RTCPeerConnectionState state) {
-                    if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) {
+                    if (state == RTCPeerConnectionState.CONNECTED) {
+                        // Not from inside the observer callback.
+                        CompletableFuture.runAsync(() -> call(pc -> pc.getStats(Peer::logConnectionPath)));
+                    } else if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) {
                         notifyFailed();
                     }
                 }
             };
+        }
+
+        private static void logConnectionPath(RTCStatsReport report) {
+            Map<String, RTCStats> stats = report.getStats();
+            RTCStats pair = null;
+            for (RTCStats entry : stats.values()) {
+                if (entry.getType() == RTCStatsType.TRANSPORT) {
+                    pair = stats.get(String.valueOf(entry.getAttributes().get("selectedCandidatePairId")));
+                }
+            }
+            if (pair == null) {
+                for (RTCStats entry : stats.values()) {
+                    Map<String, Object> attributes = entry.getAttributes();
+                    if (entry.getType() == RTCStatsType.CANDIDATE_PAIR
+                        && Boolean.TRUE.equals(attributes.get("nominated"))
+                        && "succeeded".equals(String.valueOf(attributes.get("state")))) {
+                        pair = entry;
+                    }
+                }
+            }
+            if (pair == null) {
+                SculkLink.LOGGER.info("WebRTC connected, path unknown");
+                return;
+            }
+            String local = candidateType(stats, pair.getAttributes().get("localCandidateId"));
+            String remote = candidateType(stats, pair.getAttributes().get("remoteCandidateId"));
+            String path;
+            if ("relay".equals(local) || "relay".equals(remote)) {
+                path = "through TURN";
+            } else if ("host".equals(local) && "host".equals(remote)) {
+                path = "directly on the local network";
+            } else {
+                path = "directly through NAT";
+            }
+            SculkLink.LOGGER.info("WebRTC connected {} (local {}, remote {})", path, local, remote);
+        }
+
+        private static String candidateType(Map<String, RTCStats> stats, Object id) {
+            RTCStats candidate = id == null ? null : stats.get(String.valueOf(id));
+            Object type = candidate == null ? null : candidate.getAttributes().get("candidateType");
+            return type == null ? "unknown" : String.valueOf(type);
         }
     }
 }
