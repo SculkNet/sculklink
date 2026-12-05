@@ -15,7 +15,6 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
   ],
   "signalRelayUrl": "https://sculklink-relay.salad-4fe.workers.dev",
   "stunServers": [
-    "stun:stun.l.google.com:19302",
     "stun:stun.cloudflare.com:3478"
   ]
 }
@@ -25,13 +24,15 @@ SculkLink creates its configuration file at `config/sculklink.json` on first lau
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enableUpnp` | `boolean` | `false` | Maps the port with UPnP on compatible routers when hosting. |
+| `enableUpnp` | `boolean` | `false` | Maps the world port on a compatible router while hosting, with a one hour lease. SculkLink joins do not use it, and direct logins through it are rejected unless you also asked for LAN. |
 | `sharePresence` | `boolean` | `true` | Publishes your online status to Mojang Friends. When `false`, your status is sent as `OFFLINE`. |
 | `preferDirectP2p` | `boolean` | `true` | Has no effect. |
 | `enableUdpBridge` | `boolean` | `true` | Enables unordered WebRTC UDP DataChannels for voice mods such as Simple Voice Chat. |
 | `udpBridgePorts` | `int[]` | `[24454]` | UDP ports bridged over WebRTC. The host offers at most four, and a joining client opens only those also in its own list. |
 | `signalRelayUrl` | `string` | `"https://sculklink-relay.salad-4fe.workers.dev"` | Base URL of the signaling relay and optional TURN credential service. |
-| `stunServers` | `string[]` | Google and Cloudflare STUN | STUN server URIs that WebRTC uses for NAT traversal. |
+| `stunServers` | `string[]` | Cloudflare STUN | STUN server URIs that WebRTC uses for NAT traversal. |
+
+Earlier versions used a Google and a Cloudflare STUN server by default. SculkLink replaces a saved `stunServers` list that exactly matches that old default. It keeps a list that you changed.
 
 ## Using a Custom Signaling Relay
 
@@ -57,10 +58,13 @@ SculkLink stores downloaded `webrtc-java` native binaries under:
 config/sculklink/natives/<webrtc-version>/<platform>/
 ```
 
+SculkLink verifies the SHA-256 of the library before loading it and downloads it again if it does not match, so you cannot swap in your own build.
+
 Supported platforms:
 
 - `linux-x86_64`
 - `linux-aarch64`
 - `windows-x86_64`
+- `windows-aarch64`
 - `macos-x86_64`
 - `macos-aarch64`

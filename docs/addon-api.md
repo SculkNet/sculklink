@@ -97,6 +97,8 @@ The policy returns `AccessDecision.allow(accountName)` with the player's current
 
 SculkLink checks the policy at discovery, during the join, and at Minecraft login. A change applies from the next check and does not remove players who are already in the world. [Architecture and Security](architecture-and-security.md#3-access-control) describes the checks and the [world port](architecture-and-security.md#5-world-port).
 
+A login through a SculkLink tunnel must use the profile that authenticated on that tunnel. If online hosting opened the world port, only the host and SculkLink guests can log in, and the port closes when hosting stops or fails. A LAN publication that existed before stays open.
+
 ## Join by Profile UUID
 
 ```java

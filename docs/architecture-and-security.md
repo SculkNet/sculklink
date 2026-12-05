@@ -20,9 +20,9 @@ All signaling goes through the SculkLink relay. The relay URL must use HTTPS, ex
 | `POST /v2/send` | One message to 1 to 64 profiles. The relay adds the sender and a timestamp. |
 | `POST /v2/turn` | TURN credentials, cached by the client for at most 50 minutes. |
 
-The client gets a new token before the old one expires, and after HTTP 401 or WebSocket close code 4401. It rejects frames above 16 KB before it parses them, keeps at most 64 unprocessed messages, and drops messages whose timestamp differs from local time by more than 120 seconds. Nothing is compressed.
+The client gets a new token before the old one expires, and after HTTP 401 or WebSocket close code 4401. It rejects frames above 16 KB before it parses them, reads at most 64 KB of an HTTP response, keeps at most 64 unprocessed messages, and drops messages whose timestamp differs from local time by more than 120 seconds. Nothing is compressed.
 
-Mojang's signaling service still carries presence and friend updates. SculkLink ignores peer messages from it.
+Mojang's signaling service still carries presence and friend updates. SculkLink ignores peer messages from it and drops its messages above 64 KB.
 
 ## Peer Messages
 
@@ -151,9 +151,52 @@ When a guest session fails or closes, or hosting stops, its keys, registry entry
 
 ## Access Control
 
-The host checks that the active access policy allows the sender that the relay authenticated: at a host query, the join request, and the join proof, before it sends `JOIN_ACCEPTED`, at the offer, and when a data channel opens. The built-in Friends policy allows the host's Mojang Friends List. A change applies from the next check. An action that already passed a check can still complete, and the integrated server checks again at login.
+The host checks that the active access policy allows the sender that the relay authenticated: at a host query, the join request, and the join proof, before it sends `JOIN_ACCEPTED`, at the offer, and when a data channel opens. The built-in Friends policy allows the host's Mojang Friends List. A change applies from the next check. An action that already passed a check can still complete, and the integrated server checks again at login. Players already in the world stay.
 
-Minecraft TCP traffic goes through a loopback socket (`127.0.0.1`) into the WebRTC data channel, which is encrypted with DTLS. While online hosting is active, `PlayerListMixin` checks the verified Mojang UUID of every connecting player against the active access policy. A player that the policy does not allow is rejected, even through the local port. The host's own account is allowed, and Minecraft's normal login checks still apply.
+The friends policy uses the last list that Mojang confirmed:
+
+- A friend you remove on this client is denied immediately and stays denied until Mojang sends a new list.
+- A list older than 10 minutes denies everyone until a fetch succeeds. This stops new discovery replies, joins, and logins.
+
+## Login on the Integrated Server
+
+Minecraft traffic enters the DTLS-encrypted WebRTC data channel through a loopback socket (`127.0.0.1`). The host records the local port of each of these bridge connections and the profile that authenticated on its tunnel. At login, `PlayerListMixin` checks the verified Mojang UUID:
+
+| Connection | Allowed |
+| --- | --- |
+| Game bridge | Only the profile that authenticated on it, while the policy allows it. |
+| Host's own profile, not through a bridge | Yes. |
+| Other connection to a LAN publication that you asked for | Only while the policy allows it. |
+| Other connection to a port that online hosting opened | No. |
+
+These rules apply while online hosting is active. Bridge connections of ended hosting are rejected. Minecraft's normal login checks still apply. After online hosting stops, a LAN publication that you asked for behaves like vanilla.
+
+## Listener Ownership
+
+Minecraft has one port for LAN and online hosting. SculkLink records who opened it.
+
+- SculkLink closes a port that online hosting opened when hosting stops or fails. It disconnects the network connections that used it and marks the world as not published. Minecraft has no call for this, so SculkLink changes the server state through mixin accessors.
+- The login restriction stays after the port closes, until the world is published again.
+- A LAN publication that existed before online hosting stays open. This includes `/publish`.
+- If you set **Multiplayer** to **LAN** during online hosting, the port stays open for LAN.
+- If you set **Multiplayer** to **OFF**, a LAN publication that you asked for stays open until you leave the world. The chat message says so.
+
+Minecraft still announces an open port on the local network. The login check rejects the connections that the table above does not allow.
+
+## Local Bridges
+
+- Data from a data channel goes to a queue of at most 8 MB and 8192 messages, and a separate thread writes it to the local socket. A full queue, or a write that takes more than 10 seconds, closes the bridge.
+- The join tunnel accepts one connection, within 30 seconds after it opens. Then the port closes.
+- The UDP bridge of a guest serves the first local source that sends a datagram and drops all other sources.
+- The UDP socket of a host is connected to the local server port, so only that endpoint can reply.
+
+## Native Library
+
+SculkLink downloads the `webrtc-java` native JAR for the platform from Maven Central and has a built-in SHA-256 for each JAR and the library inside it. It checks the JAR, extracts only that library to a temporary file with a size limit, checks it, and moves it into place. A cached library is checked before each load and downloaded again if it does not match.
+
+## UPnP
+
+UPnP is off by default. When it is on, SculkLink accepts a gateway search reply only from a private address on a local subnet, and on Linux only from the default gateway. The description and control URLs must use HTTP and the same address. SculkLink reads at most 64 KB of each response. It requests a one hour lease, renews it every 30 minutes during hosting, and removes it on failure and when hosting stops. A router that accepts only permanent mappings gets no mapping.
 
 ## On-Demand Relay Connections
 
@@ -172,7 +215,7 @@ Minecraft TCP traffic goes through a loopback socket (`127.0.0.1`) into the WebR
 | Join attempts | SculkLink core (`P2pClientConnector`) | One per client. It owns its relay lease, session keys, WebRTC peer, and local bridges. The tunnel is ready before Minecraft login, and the caller opens the connection screen. |
 | Host discovery | SculkLink core (`HostDiscoveryService`) | Each discovery holds one relay lease while open and reports replies only from the profiles it queried. |
 | Friends List, requests, presence, announcements | Built-in Friends feature | The Friends screen uses the public discovery and join operations. Announcements and hosted-world presence go only to friends that the active policy allows. |
-| Host world screen (LAN and online) | Built-in Friends feature | Online hosting uses the public API. LAN publishing uses Minecraft directly. Stopping online hosting does not unpublish a LAN world. |
+| Host world screen (LAN and online) | Built-in Friends feature | Online hosting uses the public API. LAN publishing uses Minecraft directly. Stopping online hosting closes the port only if online hosting opened it. |
 
 Addons use the public API described in [Addon API](addon-api.md).
 
@@ -180,4 +223,7 @@ Addons use the public API described in [Addon API](addon-api.md).
 
 - The relay operator can see profile UUIDs, who messages whom and when, and the discovery and handshake messages. They cannot read sealed messages or take over a connection.
 - A certificate stays valid until it expires. There is no revocation check.
-- Any local program can connect to a loopback bridge port before Minecraft does. The integrated server login check does not yet require the profile that authenticated on the bridge.
+- Another program on the guest computer can take the join tunnel before Minecraft does. It cannot log in as another player.
+- Another program on the same computer can claim a guest UDP bridge port before the voice mod. The host cannot tell who sends UDP data on the guest computer.
+- A program with write access to the game folder can swap the native library between the hash check and the load.
+- On Windows and macOS, SculkLink cannot read the default gateway, so another device on the same subnet can answer a UPnP search. It then receives the UPnP requests, which contain the local address of this computer and the port.

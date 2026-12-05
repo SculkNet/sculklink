@@ -34,13 +34,13 @@ You can also click your own profile name in the Friends overlay to copy it to th
 1. Load any singleplayer world.
 2. Press **Esc** and click **Multiplayer...** (replaces vanilla **Open to LAN**).
 3. Set **Multiplayer** to **Online**.
-   - **OFF**: Nobody can join.
+   - **OFF**: No new players can join. A world that is already open to LAN stays open until you leave it.
    - **LAN**: Only players on your local network can join.
    - **Online**: Friends online can join directly over P2P.
 4. Optionally set the **Port Number**, **Game Mode**, and **Allow Cheats**.
 5. Click **Apply Changes**.
 
-Your chat confirms the world is open to multiplayer with a clickable port number, and online friends receive an active host update.
+Chat confirms that the world is open to friends, and online friends are notified. In this mode, other players cannot connect to the port directly.
 
 ## 5. Join a Friend
 

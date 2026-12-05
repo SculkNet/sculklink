@@ -14,7 +14,7 @@
 ## Join Times Out During WebRTC Handshake
 
 - Strict NATs or firewalls can block direct connections. A configured TURN relay can help, but some networks also block TURN.
-- Try having the other player host instead, or enable `enableUpnp: true` in `config/sculklink.json` on a router that supports UPnP.
+- Try having the other player host instead. The `enableUpnp` setting does not change how SculkLink connects.
 - Check that your system firewall (such as Windows Defender Firewall or `ufw`) allows Java / Minecraft outbound UDP traffic.
 
 ## Hosting or Joining Reports That There Is No Profile Key
@@ -27,8 +27,12 @@
 SculkLink downloads `webrtc-java` natives automatically into `config/sculklink/natives/` on first launch.
 
 - Check `logs/latest.log` for `WebRTC native library ready` and `WebRTC PeerConnectionFactory initialized`.
-- If the initial download failed due to a network interruption, delete `config/sculklink/natives/` and restart the game.
+- If the download failed, restart the game. A missing or damaged file is downloaded again.
 - On Linux, make sure `libstdc++` and standard glibc libraries are installed for your architecture (`x86_64` or `aarch64`).
+
+## A Friend Cannot Join and the Friends List Is Correct
+
+- A host stops admitting friends when its friends list is more than 10 minutes old. On the host, check the connection to Mojang services and select **Refresh** in the Friends List.
 
 ## Checking Logs
 
