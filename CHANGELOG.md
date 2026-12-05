@@ -7,3 +7,4 @@
 - Security hardening of hosting, joining, local bridges and the native library download.
 - Accepts several TURN servers from the relay, so a relay can offer its own coturn server alongside Cloudflare TURN.
 - Removed UPnP and the unused `preferDirectP2p` setting.
+- Added logging so i can see what connection is being used.
