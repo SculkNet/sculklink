@@ -23,7 +23,7 @@ SculkLink is a client-only Minecraft **1.21.1** mod for **Fabric** and **NeoForg
 ## Documentation Pages
 
 - [Getting Started](getting-started.md): Install the mod, enable Friends, host a world, and join a friend.
-- [Configuration](configuration.md): Configure `config/sculklink.json`, STUN servers, UPnP, and custom signaling relays.
+- [Configuration](configuration.md): Configure `config/sculklink.json`, STUN servers, and custom signaling relays.
 - [Architecture and Security](architecture-and-security.md): How the authenticated handshake, WebRTC tunnel, and access checks work.
 - [Addon API](addon-api.md): Use SculkLink from another client mod to host, join by profile UUID, and find hosts.
 - [Troubleshooting](troubleshooting.md): Fix common connection, NAT, and Friends List issues.

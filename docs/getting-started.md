@@ -40,7 +40,7 @@ You can also click your own profile name in the Friends overlay to copy it to th
 4. Optionally set the **Port Number**, **Game Mode**, and **Allow Cheats**.
 5. Click **Apply Changes**.
 
-Chat confirms that the world is open to friends, and online friends are notified. In this mode, other players cannot connect to the port directly.
+The world keeps its mode until you leave it. As in vanilla, the pause menu now shows **Player Reporting** in place of **Multiplayer...**.
 
 ## 5. Join a Friend
 

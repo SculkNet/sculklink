@@ -9,12 +9,12 @@
 
 - Confirm the host set **Multiplayer** to **Online** (not **LAN** or **OFF**) in **Pause Menu -> Multiplayer...** and clicked **Apply Changes**.
 - Confirm both players are using the same `signalRelayUrl` in `config/sculklink.json`.
-- Close and reopen the Friends List (`O`) to trigger a fresh `HOST_QUERY`.
+- Friend status is cached for 45 seconds. Wait, then close and reopen the Friends List (`O`).
 
 ## Join Times Out During WebRTC Handshake
 
 - Strict NATs or firewalls can block direct connections. A configured TURN relay can help, but some networks also block TURN.
-- Try having the other player host instead. The `enableUpnp` setting does not change how SculkLink connects.
+- Try having the other player host instead. Router port forwarding has no effect.
 - Check that your system firewall (such as Windows Defender Firewall or `ufw`) allows Java / Minecraft outbound UDP traffic.
 
 ## Hosting or Joining Reports That There Is No Profile Key

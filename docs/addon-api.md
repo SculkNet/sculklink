@@ -133,7 +133,7 @@ discovery.ready().exceptionally(error -> null);
 discovery.close();
 ```
 
-A discovery takes at most `SculkLinkApi.MAX_DISCOVERY_PROFILES` (256) profiles, and the set is fixed. Start a new discovery when your list changes. `onlineHosts()` is the last known state and can be out of date.
+A discovery takes at most `SculkLinkApi.MAX_DISCOVERY_PROFILES` (256) profiles, and the set is fixed. `onlineHosts()` is the last known state, reused for 45 seconds, and can be out of date.
 
 ## Privacy
 
