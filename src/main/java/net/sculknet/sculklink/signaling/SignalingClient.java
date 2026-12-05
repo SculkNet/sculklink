@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -78,6 +79,10 @@ public final class SignalingClient implements AutoCloseable {
     private volatile WebSocket webSocket;
     private volatile Duration pingInterval = Duration.ofSeconds(50);
     private volatile CachedTurn cachedTurn;
+    private final Object turnLock = new Object();
+    // Guarded by turnLock. Callers for the same profile share one request.
+    private CompletableFuture<RTCIceServer> turnRequest;
+    private UUID turnRequestProfile;
     private ScheduledFuture<?> pingTask;
 
     public SignalingClient(
@@ -171,6 +176,25 @@ public final class SignalingClient implements AutoCloseable {
         if (cached != null && cached.profileId().equals(profileId) && Instant.now().isBefore(cached.expiresAt())) {
             return CompletableFuture.completedFuture(cached.iceServer());
         }
+        synchronized (turnLock) {
+            if (turnRequest == null || turnRequest.isDone() || !Objects.equals(turnRequestProfile, profileId)) {
+                turnRequestProfile = profileId;
+                turnRequest = fetchTurnAuth(profileId);
+            }
+            return turnRequest.copy();
+        }
+    }
+
+    public CompletableFuture<RTCIceServer> requestOptionalTurnAuth() {
+        return requestTurnAuth().handle((turnServer, err) -> {
+            if (err != null) {
+                SculkLink.LOGGER.warn("TURN credentials unavailable ({}), proceeding with STUN only", err.getMessage());
+            }
+            return turnServer;
+        });
+    }
+
+    private CompletableFuture<RTCIceServer> fetchTurnAuth(UUID profileId) {
         return relay.turnServers().thenApply(servers -> {
             for (JsonElement element : servers) {
                 JsonObject server = element.getAsJsonObject();

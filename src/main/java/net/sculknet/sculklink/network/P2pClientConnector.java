@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 /** An attempt acts on only one challenge, one accept, and one answer from its host. */
 public final class P2pClientConnector implements AutoCloseable {
     private static final long JOIN_TIMEOUT_SECONDS = 25;
+    private static final long TURN_WAIT_SECONDS = 2;
 
     private final SignalingClient signalingClient;
     private final WebRtcPeerManager webRtcPeerManager;
@@ -137,6 +138,7 @@ public final class P2pClientConnector implements AutoCloseable {
         private boolean relayHeld;
         private LocalTcpBridge tcpBridge;
         private ScheduledFuture<?> timeout;
+        private CompletableFuture<RTCIceServer> turn;
         private int creationsInFlight;
         private boolean closedPosted;
 
@@ -176,6 +178,7 @@ public final class P2pClientConnector implements AutoCloseable {
                     // Acquire inside the monitor so end() cannot release the lease first.
                     relayHeld = true;
                     relayReady = signalingClient.acquireRelay(relayLease());
+                    turn = signalingClient.requestOptionalTurnAuth();
                 }
             }
             if (relayReady == null) {
@@ -283,14 +286,13 @@ public final class P2pClientConnector implements AutoCloseable {
                     .limit(SealedPayload.MAX_UDP_PORTS)
                     .toList()
                 : List.of();
-            signalingClient.requestTurnAuth()
-                .handle((turnServer, err) -> {
-                    if (err != null) {
-                        SculkLink.LOGGER.warn("TURN credentials unavailable ({}), proceeding with STUN only", err.getMessage());
-                    }
-                    return turnServer;
-                })
-                .whenComplete((turnServer, err) -> openConnection(turnServer, udpPorts));
+            CompletableFuture<RTCIceServer> pendingTurn;
+            synchronized (this) {
+                pendingTurn = turn;
+            }
+            pendingTurn.copy()
+                .completeOnTimeout(null, TURN_WAIT_SECONDS, TimeUnit.SECONDS)
+                .thenAccept(turnServer -> openConnection(turnServer, udpPorts));
         }
 
         private void openConnection(RTCIceServer turnServer, List<Integer> udpPorts) {

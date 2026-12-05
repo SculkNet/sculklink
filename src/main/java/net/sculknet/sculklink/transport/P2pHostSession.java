@@ -60,6 +60,7 @@ public final class P2pHostSession {
     private static final long OFFER_TIMEOUT_SECONDS = 30;
     private static final long CONNECT_TIMEOUT_SECONDS = 60;
     private static final long DRAIN_SECONDS = 1;
+    private static final long TURN_WAIT_SECONDS = 2;
     private static final long UPNP_RENEW_SECONDS = UpnpPortMapper.LEASE_SECONDS / 2;
     private static final String GAME_CLOSED = "the game connection closed";
 
@@ -656,6 +657,7 @@ public final class P2pHostSession {
             }
             peer.phase = Phase.ACCEPTED;
             peer.udpPorts = udpPorts;
+            peer.turn = signalingClient.requestOptionalTurnAuth();
             setDeadline(session, peer, OFFER_TIMEOUT_SECONDS);
             sendIfActive(session, fromProfileId, peer.sealed.seal(new SealedPayload.JoinAccepted(udpPorts)));
         }
@@ -697,13 +699,9 @@ public final class P2pHostSession {
             dropPeer(session, peer, "access removed");
             return;
         }
-        signalingClient.requestTurnAuth()
-            .handle((turnServer, err) -> {
-                if (err != null) {
-                    SculkLink.LOGGER.warn("TURN credentials unavailable ({}), proceeding with STUN only", err.getMessage());
-                }
-                return turnServer;
-            })
+        // Set under the same lock before the phase became ACCEPTED.
+        peer.turn.copy()
+            .completeOnTimeout(null, TURN_WAIT_SECONDS, TimeUnit.SECONDS)
             .thenAccept(turnServer -> openConnection(session, peer, offerSdp, turnServer));
     }
 
@@ -1014,6 +1012,7 @@ public final class P2pHostSession {
         byte[] transcript;
         SealedSession sealed;
         List<Integer> udpPorts = List.of();
+        CompletableFuture<RTCIceServer> turn;
         ScheduledFuture<?> deadline;
         WebRtcPeerManager.Peer connection;
 
