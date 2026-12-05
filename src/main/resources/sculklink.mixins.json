@@ -8,7 +8,10 @@
     "PauseScreenMixin",
     "MinecraftClientMixin",
     "OnlineOptionsScreenMixin",
-    "PlayerListMixin"
+    "PlayerListMixin",
+    "IntegratedServerAccessor",
+    "IntegratedServerMixin",
+    "ServerConnectionListenerAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

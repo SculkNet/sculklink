@@ -195,9 +195,13 @@ public final class HostWorldScreen extends Screen {
             switch (this.wantedScope) {
                 case OFF -> {
                     api.stopOnlineHosting();
-                    sendChatMessage(Component.translatable("menu.multiplayerOptions.publish.stopped"));
+                    sendChatMessage(Component.translatable(SculkLink.getHostSession().isOpenToLan(server)
+                        ? "sculklink.hosting.stopped_lan_open"
+                        : "menu.multiplayerOptions.publish.stopped"));
                 }
                 case LAN -> {
+                    // Keep the listener for LAN first, or stopping online hosting closes it.
+                    SculkLink.getHostSession().keepOpenForLan(server);
                     api.stopOnlineHosting();
                     int lanPort = this.port > 0 ? this.port : HttpUtil.getAvailablePort();
                     boolean ok = server.isPublished() || server.publishServer(this.gameMode, this.commands, lanPort);
@@ -223,10 +227,7 @@ public final class HostWorldScreen extends Screen {
                             }
                             return;
                         }
-                        sendChatMessage(Component.translatable(
-                            "menu.multiplayerOptions.publish.started.online",
-                            ComponentUtils.copyOnClickText(String.valueOf(status.port()))
-                        ));
+                        sendChatMessage(Component.translatable("menu.multiplayerOptions.publish.started.online"));
                     });
                 }
             }

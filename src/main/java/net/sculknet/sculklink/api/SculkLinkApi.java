@@ -50,17 +50,21 @@ public interface SculkLinkApi {
      * {@link HostStatus.OnlineState#READY} status. The access policy applies until hosting stops.
      * UPnP port mapping follows the user's configuration.
      *
+     * <p>If SculkLink publishes the world, only the host and SculkLink guests can log in, and the
+     * port closes when hosting ends. An existing LAN publication stays open, and while hosting is
+     * active its players must pass the policy.
+     *
      * <p>Fails with NOT_SIGNED_IN, NO_WORLD, ALREADY_HOSTING, PUBLISH_FAILED, SIGNALING_UNAVAILABLE,
-     * AUTH_FAILED, or STOPPED. After ALREADY_HOSTING the existing session stays active. A LAN
-     * publication stays.
+     * AUTH_FAILED, or STOPPED. After ALREADY_HOSTING the existing session stays active.
      *
      * @throws NullPointerException if an argument is null
      */
     CompletionStage<HostStatus> startHosting(HostOptions options, AccessPolicy accessPolicy);
 
     /**
-     * Stops online hosting and disconnects SculkLink guests. A pending {@link #startHosting} fails
-     * with STOPPED. Any mod can call this, because hosting is shared. A LAN publication stays open.
+     * Stops online hosting, disconnects SculkLink guests, and closes a port that was opened for online
+     * hosting. A LAN publication that the user asked for stays. A pending {@link #startHosting} fails
+     * with STOPPED. Any mod can call this, because hosting is shared.
      */
     void stopOnlineHosting();
 

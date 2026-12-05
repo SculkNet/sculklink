@@ -69,6 +69,12 @@ public final class LocalTcpBridge implements AutoCloseable {
         return bridge;
     }
 
+    /** The server sees this as the remote port of the bridge connection. */
+    public int sourcePort() {
+        Socket socket = tcpSocket;
+        return socket != null ? socket.getLocalPort() : -1;
+    }
+
     public void startForwarding() throws IOException {
         Socket socket = tcpSocket;
         if (closed.get() || socket == null) {

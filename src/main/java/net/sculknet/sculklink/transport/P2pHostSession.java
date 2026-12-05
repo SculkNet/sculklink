@@ -24,6 +24,8 @@ import net.sculknet.sculklink.signaling.SealedPayload;
 import net.sculknet.sculklink.signaling.SealedSession;
 import net.sculknet.sculklink.signaling.SignalingClient;
 
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,6 +37,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -77,6 +80,9 @@ public final class P2pHostSession {
         t.setDaemon(true);
         return t;
     });
+    // Local port of each game bridge connection to the profile that authenticated on it.
+    private final Map<Integer, UUID> bridgeLogins = new ConcurrentHashMap<>();
+    private final OnlineListener onlineListener = new OnlineListener();
     private final ConcurrentLinkedQueue<QueuedStatus> pendingStatuses = new ConcurrentLinkedQueue<>();
     private final List<StatusListenerEntry> statusListeners = new CopyOnWriteArrayList<>();
     private final List<HostSessionListener> sessionListeners = new CopyOnWriteArrayList<>();
@@ -121,9 +127,11 @@ public final class P2pHostSession {
     public HostStatus hostStatus() {
         Minecraft mc = Minecraft.getInstance();
         IntegratedServer server = mc != null ? mc.getSingleplayerServer() : null;
-        boolean published = server != null && server.isPublished();
-        int lanPort = published ? server.getPort() : -1;
         ActiveSession session = active;
+        // A listener of ended hosting does not count, even before it closes.
+        boolean published = server != null && server.isPublished()
+            && (session != null || !onlineListener.isOnlineOnly(server));
+        int lanPort = published ? server.getPort() : -1;
         if (session == null) {
             return HostStatus.of(HostStatus.OnlineState.OFFLINE, -1, published, lanPort);
         }
@@ -188,27 +196,29 @@ public final class P2pHostSession {
         int port = server.isPublished() ? server.getPort() : (options.port() > 0 ? options.port() : HttpUtil.getAvailablePort());
         if (!server.isPublished()) {
             GameType gameType = options.gameMode().map(P2pHostSession::toGameType).orElse(server.getDefaultGameType());
-            if (!server.publishServer(gameType, options.allowCommands(), port)) {
+            if (!onlineListener.open(server, gameType, options.allowCommands(), port)) {
                 SculkLink.LOGGER.warn("Failed to publish integrated server on port {}", port);
                 failLater(result, generation, server, new SculkLinkException(SculkLinkException.Reason.PUBLISH_FAILED, "Could not publish the world on port " + port));
                 return;
             }
         }
         ActiveSession session = new ActiveSession(UUID.randomUUID().toString(), policy, server, port, result);
-        CompletableFuture<Void> relayReady;
+        CompletableFuture<Void> relayReady = null;
         synchronized (lock) {
             if (stopGeneration != generation) {
                 failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.STOPPED, "Online hosting stopped before it started"));
-                return;
-            }
-            if (active != null) {
+            } else if (active != null) {
                 failLater(result, generation, new SculkLinkException(SculkLinkException.Reason.ALREADY_HOSTING, "Online hosting is already starting or active"));
-                return;
+            } else {
+                active = session;
+                enqueueStatus(HostStatus.of(HostStatus.OnlineState.STARTING, port, true, port));
+                // Acquire inside the lock so a stop cannot release the lease first.
+                relayReady = signalingClient.acquireRelay(session.relayLease());
             }
-            active = session;
-            enqueueStatus(HostStatus.of(HostStatus.OnlineState.STARTING, port, true, port));
-            // Acquire inside the lock so a stop cannot release the lease first.
-            relayReady = signalingClient.acquireRelay(session.relayLease());
+        }
+        if (relayReady == null) {
+            releaseListener(server);
+            return;
         }
         SculkLink.LOGGER.info("SculkLink hosting starting on local port {}", session.port);
 
@@ -326,7 +336,11 @@ public final class P2pHostSession {
                 return;
             }
             active = null;
-            boolean published = session.server.isPublished();
+            boolean closeListener = onlineListener.isOnlineOnly(session.server) && session.server.isRunning();
+            boolean published = session.server.isPublished() && !closeListener;
+            if (closeListener) {
+                ClientThread.post(() -> releaseListener(session.server));
+            }
             enqueueStatus(HostStatus.of(HostStatus.OnlineState.OFFLINE, -1, published, published ? session.server.getPort() : -1));
             if (!session.startSettled) {
                 session.startSettled = true;
@@ -344,6 +358,25 @@ public final class P2pHostSession {
             runOnEventThread(() -> SculkLink.LOGGER.info("SculkLink hosting stopped"));
         }
         signalingClient.releaseRelay(session.relayLease());
+    }
+
+    private void releaseListener(IntegratedServer server) {
+        ActiveSession current = active;
+        if ((current == null || current.server != server) && server.isRunning()) {
+            onlineListener.close(server);
+        }
+    }
+
+    public void onWorldPublished(IntegratedServer server) {
+        onlineListener.onPublished(server);
+    }
+
+    public void keepOpenForLan(IntegratedServer server) {
+        onlineListener.keepForLan(server);
+    }
+
+    public boolean isOpenToLan(IntegratedServer server) {
+        return server.isPublished() && !onlineListener.isOnlineOnly(server);
     }
 
     /** False as soon as the world closes, before the next tick ends the session. */
@@ -405,6 +438,7 @@ public final class P2pHostSession {
         if (session != null && mc.getSingleplayerServer() != session.server) {
             endSession(session, new SculkLinkException(SculkLinkException.Reason.STOPPED, "The world closed"));
         }
+        onlineListener.forgetUnless(mc.getSingleplayerServer());
         synchronized (lock) {
             enqueueStatus(hostStatus());
         }
@@ -441,18 +475,42 @@ public final class P2pHostSession {
         }
     }
 
-    /** Called on the server thread at login. */
-    public boolean allowsLogin(UUID profileId) {
+    /**
+     * Server thread. A bridge connection can use only the profile that authenticated on it. Under
+     * online hosting, other connections must be the host, or pass the policy on a user's LAN.
+     */
+    public boolean allowsLogin(SocketAddress address, UUID profileId) {
         ActiveSession session = active;
-        if (session == null) {
+        UUID bridged = bridgeProfile(address);
+        boolean restricted = onlineListener.restrictsLogins();
+        if (bridged == null && session == null && !restricted) {
             return true;
+        }
+        if (profileId == null) {
+            return false;
+        }
+        if (bridged != null) {
+            return session != null && bridged.equals(profileId) && allowedName(session, profileId) != null;
         }
         Minecraft mc = Minecraft.getInstance();
         UUID hostId = mc != null && mc.getUser() != null ? mc.getUser().getProfileId() : null;
-        if (profileId != null && profileId.equals(hostId)) {
+        if (profileId.equals(hostId)) {
             return true;
         }
-        return profileId != null && allowedName(session, profileId) != null;
+        return !restricted && session != null && allowedName(session, profileId) != null;
+    }
+
+    public boolean refusesDirectConnections(SocketAddress address) {
+        return bridgeProfile(address) == null && onlineListener.restrictsLogins();
+    }
+
+    // Bridges connect from 127.0.0.1. The same port on another address is not a bridge.
+    private UUID bridgeProfile(SocketAddress address) {
+        if (address instanceof InetSocketAddress socket && socket.getAddress() != null
+            && "127.0.0.1".equals(socket.getAddress().getHostAddress())) {
+            return bridgeLogins.get(socket.getPort());
+        }
+        return null;
     }
 
     public void close() {
@@ -708,6 +766,13 @@ public final class P2pHostSession {
                     if (game) {
                         peer.phase = Phase.CONNECTED;
                         peer.deadline.cancel(false);
+                        // Bind the profile before any data reaches the server.
+                        int sourcePort = tcpBridge.sourcePort();
+                        bridgeLogins.put(sourcePort, fromProfileId);
+                        tcpBridge.setCloseListener(() -> {
+                            bridgeLogins.remove(sourcePort, fromProfileId);
+                            dropPeer(session, peer, GAME_CLOSED);
+                        });
                         tcpBridge.startForwarding();
                     } else {
                         udpBridge.startForwarding();
@@ -720,7 +785,6 @@ public final class P2pHostSession {
                 return;
             }
             if (game) {
-                tcpBridge.setCloseListener(() -> dropPeer(session, peer, GAME_CLOSED));
                 SculkLink.LOGGER.info("Bridged WebRTC peer {} to integrated server port {}", fromProfileId, session.port);
             } else {
                 SculkLink.LOGGER.info("Bridged WebRTC UDP port {} for peer {}", udpPort, fromProfileId);
