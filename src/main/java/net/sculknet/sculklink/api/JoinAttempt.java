@@ -2,7 +2,7 @@ package net.sculknet.sculklink.api;
 
 import java.net.InetSocketAddress;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** One outgoing join attempt. Close it when you no longer need it. */
 public interface JoinAttempt extends AutoCloseable {
@@ -12,12 +12,12 @@ public interface JoinAttempt extends AutoCloseable {
     /**
      * Completes with a loopback address when the tunnel is ready. Minecraft login has not happened
      * yet: connect Minecraft to the address. Fails with {@link SculkLinkException} when the attempt
-     * ends first. Cancelling this future closes the attempt.
+     * ends first. Use {@link #close()} to cancel the attempt.
      */
-    CompletableFuture<InetSocketAddress> ready();
+    CompletionStage<InetSocketAddress> ready();
 
     /** Completes when the attempt has ended and its resources are released. It never fails. */
-    CompletableFuture<Void> closed();
+    CompletionStage<Void> closed();
 
     /** Returns the current state. */
     State state();

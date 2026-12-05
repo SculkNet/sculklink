@@ -2,7 +2,7 @@ package net.sculknet.sculklink.api;
 
 import java.util.Objects;
 
-/** The error of API futures. A minor version can add reasons, so handle unknown ones. */
+/** The error of API result stages. A minor version can add reasons, so handle unknown ones. */
 public final class SculkLinkException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 

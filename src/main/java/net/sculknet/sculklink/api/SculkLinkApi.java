@@ -4,7 +4,7 @@ import net.sculknet.sculklink.ApiAccess;
 
 import java.util.Collection;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 /** The SculkLink client API. The package documentation has the shared rules. */
@@ -12,13 +12,13 @@ public interface SculkLinkApi {
     /** The mod ID on Fabric and NeoForge. */
     String MOD_ID = "sculklink";
 
-    /** The major API version. It changes on incompatible changes. */
+    /** Compile-time major version. Use {@link #apiVersionMajor()} for the installed version. */
     int API_VERSION_MAJOR = 1;
 
-    /** The minor API version. It changes on compatible additions. */
+    /** Compile-time minor version. Use {@link #apiVersionMinor()} for the installed version. */
     int API_VERSION_MINOR = 0;
 
-    /** The version as {@code major.minor}. */
+    /** The compile-time version as {@code major.minor}. */
     String API_VERSION = API_VERSION_MAJOR + "." + API_VERSION_MINOR;
 
     /** The most profiles that one {@link #findOnlineHosts} call accepts. */
@@ -38,6 +38,12 @@ public interface SculkLinkApi {
         return ApiAccess.get() != null;
     }
 
+    /** Returns the major API version of the installed SculkLink. */
+    int apiVersionMajor();
+
+    /** Returns the minor API version of the installed SculkLink. */
+    int apiVersionMinor();
+
     /**
      * Starts online hosting of the open single-player world, and publishes the world if needed. A
      * published world keeps its port, game mode, and commands setting. Completes with a
@@ -49,7 +55,7 @@ public interface SculkLinkApi {
      *
      * @throws NullPointerException if an argument is null
      */
-    CompletableFuture<HostStatus> startHosting(HostOptions options, AccessPolicy accessPolicy);
+    CompletionStage<HostStatus> startHosting(HostOptions options, AccessPolicy accessPolicy);
 
     /**
      * Stops online hosting and disconnects SculkLink guests. A pending {@link #startHosting} fails
@@ -61,28 +67,23 @@ public interface SculkLinkApi {
     HostStatus hostStatus();
 
     /**
-     * Calls the listener after each change of {@link #hostStatus()}, but not with the current status
-     * at registration. Listener errors are logged.
+     * Calls the listener with the current status soon after registration, then after each change, in
+     * order. No calls happen after the registration is closed on the client thread. Listener errors
+     * are logged.
      */
     Registration onHostStatusChanged(Consumer<HostStatus> listener);
 
     /**
-     * Starts a join to the host. The client has one join attempt, so this closes the previous one. A
-     * pending attempt then fails with SUPERSEDED.
-     *
+     * Starts a join to the host. The client has one join attempt, so this closes the previous one.
      * <p>{@link JoinAttempt#ready()} fails with NOT_SIGNED_IN, SIGNALING_UNAVAILABLE, TIMEOUT,
      * REJECTED, AUTH_FAILED, CONNECTION_FAILED, CANCELLED, SUPERSEDED, or SHUTDOWN.
-     *
-     * @throws NullPointerException if the host profile UUID is null
      */
     JoinAttempt prepareJoin(UUID hostProfileId);
 
     /**
-     * Asks which of the profiles host a world that this client can join. A missing reply does not
-     * mean that a player is offline. Null entries, duplicates, and the local profile are ignored.
-     *
-     * @throws NullPointerException if an argument is null
-     * @throws IllegalArgumentException if more than {@link #MAX_DISCOVERY_PROFILES} profiles are given
+     * Asks which of at most {@link #MAX_DISCOVERY_PROFILES} profiles host a world that this client
+     * can join. A missing reply does not mean that a player is offline. Null entries, duplicates,
+     * and the local profile are ignored. Start a new discovery when your list changes.
      */
     @Experimental
     HostDiscovery findOnlineHosts(Collection<UUID> profileIds, HostDiscoveryListener listener);

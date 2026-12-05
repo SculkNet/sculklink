@@ -2,17 +2,24 @@ package net.sculknet.sculklink.api;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 
 /** An open host discovery. It holds a relay connection until it is closed. */
 @Experimental
 public interface HostDiscovery extends AutoCloseable {
+    /**
+     * Completes when the initial queries are sent. Fails with NOT_SIGNED_IN, SIGNALING_UNAVAILABLE,
+     * CANCELLED, or SHUTDOWN, and the discovery is then closed.
+     */
+    CompletionStage<Void> ready();
+
     /** Returns the queried profiles. */
     Set<UUID> queriedProfiles();
 
     /** Returns an unmodifiable snapshot of the queried profiles that are known to host now. */
     Set<UUID> onlineHosts();
 
-    /** Returns true until {@link #close()} is called. */
+    /** Returns true until the discovery is closed or {@link #ready()} fails. */
     boolean isOpen();
 
     /** Stops the discovery. After this returns on the client thread, no more listener calls happen. */
