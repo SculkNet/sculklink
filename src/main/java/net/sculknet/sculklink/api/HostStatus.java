@@ -19,7 +19,8 @@ public final class HostStatus {
         this.lanPort = lanPort;
     }
 
-    /** Used by SculkLink. This method stays when a minor version adds fields. */
+    /** Used by SculkLink. Experimental because it takes the experimental LAN fields. */
+    @Experimental
     public static HostStatus of(OnlineState onlineState, int port, boolean lanPublished, int lanPort) {
         return new HostStatus(onlineState, port, lanPublished, lanPort);
     }

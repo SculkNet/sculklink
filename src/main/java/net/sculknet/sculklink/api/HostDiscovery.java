@@ -16,7 +16,10 @@ public interface HostDiscovery extends AutoCloseable {
     /** Returns the queried profiles. */
     Set<UUID> queriedProfiles();
 
-    /** Returns an unmodifiable snapshot of the queried profiles that are known to host now. */
+    /**
+     * Returns the profiles last known to host. The set is unmodifiable and can be stale, because a
+     * host might not announce that it stopped. Start a new discovery to refresh it.
+     */
     Set<UUID> onlineHosts();
 
     /** Returns true until the discovery is closed or {@link #ready()} fails. */
